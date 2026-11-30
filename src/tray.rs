@@ -27,6 +27,7 @@ pub const IDM_SHOW_DISCONNECTED: usize = 1004;
 pub const IDM_AUTOSTART: usize = 1005;
 pub const IDM_REFRESH: usize = 1006;
 pub const IDM_EXIT: usize = 1007;
+pub const IDM_CLOSE_MENU: usize = 1008;
 
 pub const IDM_POS_TOPRIGHT: usize = 1101;
 pub const IDM_POS_TOPLEFT: usize = 1102;
@@ -227,11 +228,12 @@ fn kind_emoji(kind: DeviceKind) -> &'static str {
     }
 }
 
-pub fn show_tray_context_menu(
+pub fn show_tray_context_menu_at(
     hwnd: HWND,
     config: &AppConfig,
     all_devices: &[WirelessDevice],
     monitors: &[MonitorDesc],
+    anchor_pt: POINT,
 ) -> usize {
     unsafe {
         let Ok(hmenu) = CreatePopupMenu() else {
@@ -287,7 +289,7 @@ pub fn show_tray_context_menu(
 
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
-        // 2. Multi-Monitor Switcher Submenu (and direct items if multiple screens exist)
+        // 2. Multi-Monitor Switcher Submenu
         if let Ok(mon_menu) = CreatePopupMenu() {
             let active_mon = config.monitor_index.min(monitors.len().saturating_sub(1));
             for m in monitors {
@@ -395,7 +397,31 @@ pub fn show_tray_context_menu(
 
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
-        // 5. Visibility, Click-through Lock, Options
+        // 5. Options
+        let pct_flags = if config.show_percentage {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING | MF_UNCHECKED
+        };
+        let _ = AppendMenuW(
+            hmenu,
+            pct_flags,
+            IDM_SHOW_PERCENT,
+            PCWSTR(to_wide("Afficher le texte de la batterie (%)").as_ptr()),
+        );
+
+        let disc_flags = if config.show_disconnected {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING | MF_UNCHECKED
+        };
+        let _ = AppendMenuW(
+            hmenu,
+            disc_flags,
+            IDM_SHOW_DISCONNECTED,
+            PCWSTR(to_wide("Afficher aussi les appareils hors-ligne").as_ptr()),
+        );
+
         let vis_flags = if config.visible {
             MF_STRING | MF_CHECKED
         } else {
@@ -417,31 +443,7 @@ pub fn show_tray_context_menu(
             hmenu,
             lock_flags,
             IDM_LOCK_CLICKTHROUGH,
-            PCWSTR(to_wide("Verrouiller (Click-through / Ignorer la souris)").as_ptr()),
-        );
-
-        let pct_flags = if config.show_percentage {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
-        };
-        let _ = AppendMenuW(
-            hmenu,
-            pct_flags,
-            IDM_SHOW_PERCENT,
-            PCWSTR(to_wide("Afficher le pourcentage (%)").as_ptr()),
-        );
-
-        let disc_flags = if config.show_disconnected {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
-        };
-        let _ = AppendMenuW(
-            hmenu,
-            disc_flags,
-            IDM_SHOW_DISCONNECTED,
-            PCWSTR(to_wide("Afficher aussi les appareils hors-ligne").as_ptr()),
+            PCWSTR(to_wide("Verrouiller (Masquer la poignée au survol)").as_ptr()),
         );
 
         let auto_flags = if is_autostart_enabled() {
@@ -467,19 +469,23 @@ pub fn show_tray_context_menu(
         let _ = AppendMenuW(
             hmenu,
             MF_STRING,
+            IDM_CLOSE_MENU,
+            PCWSTR(to_wide("✓ Fermer les paramètres").as_ptr()),
+        );
+        let _ = AppendMenuW(
+            hmenu,
+            MF_STRING,
             IDM_EXIT,
             PCWSTR(to_wide("❌ Quitter BluePill").as_ptr()),
         );
 
-        let mut pt = POINT::default();
-        let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
 
         let cmd = TrackPopupMenu(
             hmenu,
             TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
-            pt.x,
-            pt.y,
+            anchor_pt.x,
+            anchor_pt.y,
             0,
             hwnd,
             None,
@@ -488,4 +494,12 @@ pub fn show_tray_context_menu(
         let _ = DestroyMenu(hmenu);
         cmd.0 as usize
     }
+}
+
+pub fn get_current_cursor_point() -> POINT {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    pt
 }

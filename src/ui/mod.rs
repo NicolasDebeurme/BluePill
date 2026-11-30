@@ -18,10 +18,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongW,
-    GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetTimer,
+    GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer,
     SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST, IDC_HAND, MSG,
-    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST, IDC_HAND, IDC_SIZEALL,
+    MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
     ULW_ALPHA, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -30,11 +30,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::bt::{scan_all_devices, WirelessDevice};
 use crate::config::{is_autostart_enabled, set_autostart, AppConfig, DisplayMode, OverlayPosition};
 use crate::tray::{
-    enumerate_monitors, init_tray_icon, remove_tray_icon, show_tray_context_menu,
-    update_tray_tooltip, MonitorDesc, IDM_AUTOSTART, IDM_DEVICE_BASE, IDM_EXIT,
-    IDM_LOCK_CLICKTHROUGH, IDM_MODE_ALWAYS, IDM_MODE_FULLSCREEN, IDM_MODE_LOWBAT,
-    IDM_MONITOR_BASE, IDM_POS_BOTTOMLEFT, IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT, IDM_POS_TOPRIGHT,
-    IDM_REFRESH, IDM_SHOW_DISCONNECTED, IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE, WM_TRAYICON,
+    enumerate_monitors, get_current_cursor_point, init_tray_icon, remove_tray_icon,
+    show_tray_context_menu_at, update_tray_tooltip, MonitorDesc, IDM_AUTOSTART, IDM_CLOSE_MENU,
+    IDM_DEVICE_BASE, IDM_EXIT, IDM_LOCK_CLICKTHROUGH, IDM_MODE_ALWAYS, IDM_MODE_FULLSCREEN,
+    IDM_MODE_LOWBAT, IDM_MONITOR_BASE, IDM_POS_BOTTOMLEFT, IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT,
+    IDM_POS_TOPRIGHT, IDM_REFRESH, IDM_SHOW_DISCONNECTED, IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE,
+    WM_TRAYICON,
 };
 
 const TIMER_BATTERY_POLL: usize = 1;
@@ -324,6 +325,7 @@ struct RenderJob {
     show_percentage: bool,
     is_overlay_hovered: bool,
     is_btn_hovered: bool,
+    is_dragging: bool,
     wx: i32,
     wy: i32,
 }
@@ -359,6 +361,7 @@ fn refresh_and_redraw(rescan: bool) {
             show_percentage: state.config.show_percentage,
             is_overlay_hovered: state.is_overlay_hovered,
             is_btn_hovered: state.is_btn_hovered,
+            is_dragging: state.drag.active_press,
             wx: 0,
             wy: 0,
         })
@@ -389,6 +392,7 @@ fn refresh_and_redraw(rescan: bool) {
             job.show_percentage,
             job.is_overlay_hovered,
             job.is_btn_hovered,
+            job.is_dragging,
         );
 
         // Compute clamped position and update cached dimensions in state
@@ -557,31 +561,66 @@ fn poll_hover_state() {
     }
 }
 
-/// Safely opens the context menu WITHOUT holding any RefCell borrow while TrackPopupMenu runs!
+/// Safely opens the context menu and keeps it open when toggling settings until the user clicks outside, presses Esc, or clicks "Fermer".
 fn open_popup_menu(hwnd: HWND) {
-    let menu_data = STATE.with(|cell| {
+    let can_open = STATE.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
-            return None;
+            return false;
         };
-        let state = borrow.as_mut()?;
+        let Some(state) = borrow.as_mut() else {
+            return false;
+        };
         if state.menu_open {
-            return None;
+            return false;
         }
         state.menu_open = true;
         state.monitors = enumerate_monitors();
-        Some((
-            state.config.clone(),
-            state.all_devices.clone(),
-            state.monitors.clone(),
-        ))
+        true
     });
 
-    let Some((cfg_snapshot, devs_snapshot, mons_snapshot)) = menu_data else {
+    if !can_open {
         return;
-    };
+    }
 
-    // TrackPopupMenu runs its own Win32 message loop — STATE is NOT borrowed here, preventing any RefCell panic!
-    let cmd = show_tray_context_menu(hwnd, &cfg_snapshot, &devs_snapshot, &mons_snapshot);
+    let anchor_pt = get_current_cursor_point();
+
+    // Persistent settings loop: stays open at `anchor_pt` as long as user toggles settings!
+    loop {
+        let snapshot = STATE.with(|cell| {
+            let Ok(borrow) = cell.try_borrow() else {
+                return None;
+            };
+            let state = borrow.as_ref()?;
+            Some((
+                state.config.clone(),
+                state.all_devices.clone(),
+                state.monitors.clone(),
+            ))
+        });
+
+        let Some((cfg_snapshot, devs_snapshot, mons_snapshot)) = snapshot else {
+            break;
+        };
+
+        let cmd = show_tray_context_menu_at(
+            hwnd,
+            &cfg_snapshot,
+            &devs_snapshot,
+            &mons_snapshot,
+            anchor_pt,
+        );
+
+        // Close if user clicked outside (0), pressed Esc, or clicked "Fermer les paramètres"
+        if cmd == 0 || cmd == IDM_CLOSE_MENU {
+            break;
+        }
+
+        handle_tray_command(cmd);
+
+        if cmd == IDM_EXIT {
+            break;
+        }
+    }
 
     STATE.with(|cell| {
         if let Ok(mut borrow) = cell.try_borrow_mut() {
@@ -591,7 +630,6 @@ fn open_popup_menu(hwnd: HWND) {
         }
     });
 
-    handle_tray_command(cmd);
     poll_hover_state();
 }
 
@@ -757,6 +795,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 });
                 SetCapture(hwnd);
+                if let Ok(hcur) = LoadCursorW(None, IDC_SIZEALL) {
+                    let _ = SetCursor(hcur);
+                }
+                refresh_and_redraw(false);
             }
             LRESULT(0)
         }
@@ -833,6 +875,7 @@ unsafe extern "system" fn wnd_proc(
             if open_settings {
                 open_popup_menu(hwnd);
             } else {
+                refresh_and_redraw(false);
                 poll_hover_state();
             }
             LRESULT(0)

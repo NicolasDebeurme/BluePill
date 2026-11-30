@@ -347,46 +347,58 @@ pub fn battery_color(percent: u8, is_connected: bool) -> Rgba {
     }
 }
 
-/// Size and local bounding box of the small Settings / Grab button at the bottom of the vertical pill
-pub const SETTINGS_BTN_RADIUS: f32 = 11.0;
-
+/// Returns the local bounding box (left, top, right, bottom) of the "Grab + Settings" handle pill at the bottom
 pub fn get_settings_button_local_rect(canvas_w: i32, canvas_h: i32) -> (i32, i32, i32, i32) {
     let cx = canvas_w / 2;
-    let cy = canvas_h - 15;
-    let r = 12;
-    (cx - r, cy - r, cx + r, cy + r)
+    let cy = canvas_h - 13;
+    let hw = 18;
+    let hh = 10;
+    (cx - hw, cy - hh, cx + hw, cy + hh)
 }
 
-/// Draws a small gear / grab icon centered at (cx, cy)
+/// Draws a small gear icon centered at (cx, cy)
 fn draw_settings_gear_icon(canvas: &mut Canvas, cx: f32, cy: f32, color: Rgba) {
-    // Center ring
-    canvas.stroke_arc(cx, cy, 3.2, 1.5, 0.0, 360.0, color);
-    // 6 gear teeth around the ring
+    canvas.stroke_arc(cx, cy, 2.7, 1.35, 0.0, 360.0, color);
     for i in 0..6 {
         let angle_rad = (i as f32 * 60.0).to_radians();
-        let tx = cx + angle_rad.sin() * 5.2;
-        let ty = cy - angle_rad.cos() * 5.2;
-        canvas.fill_circle(tx, ty, 1.15, color);
+        let tx = cx + angle_rad.sin() * 4.3;
+        let ty = cy - angle_rad.cos() * 4.3;
+        canvas.fill_circle(tx, ty, 0.95, color);
+    }
+}
+
+/// Draws a 2x3 grip dots pattern (`⠿`) centered at (cx, cy) to give an unmistakable "grabbable" feel
+fn draw_grip_dots(canvas: &mut Canvas, cx: f32, cy: f32, color: Rgba) {
+    for dx in [-3.2f32, 0.0, 3.2] {
+        for dy in [-1.8f32, 1.8] {
+            canvas.fill_circle(cx + dx, cy + dy, 1.0, color);
+        }
     }
 }
 
 /// Renders the vertical BluePill HUD overlay into a Premultiplied ARGB Canvas.
-/// - `is_overlay_hovered`: mouse is over the overlay component -> reveals the small Settings/Grab button
-/// - `is_btn_hovered`: mouse is directly over the small Settings/Grab button -> highlights the button
+/// - When 1 device is shown without percentage text: renders a PERFECT CIRCLE (`36x36`) with minimal padding!
+/// - When not hovered: background is ultra-subtle/translucent so only the rings & icons stand out.
+/// - When hovered: reveals a tactile "Grab Grip + Settings Gear" capsule handle underneath.
 pub fn render_pill_overlay(
     devices: &[WirelessDevice],
     show_percentage: bool,
     is_overlay_hovered: bool,
     is_btn_hovered: bool,
+    is_dragging: bool,
 ) -> Canvas {
-    let slot_h = if show_percentage { 48.0 } else { 36.0 };
-    let pad_y = 8.0;
     let count = devices.len().max(1);
-    let pill_w = if show_percentage { 44.0 } else { 38.0 };
+
+    // Compact geometry: when count == 1 and !show_percentage, pill_w == pill_h == 36.0 (perfect circle!)
+    let (pill_w, slot_h, pad_y) = if show_percentage {
+        (42.0, 44.0, 5.0)
+    } else {
+        (36.0, 30.0, 3.0)
+    };
     let pill_h = pad_y * 2.0 + (count as f32) * slot_h;
 
-    // Reserve 28px below the pill for the small hover-only Settings/Grab button so icons never jump
-    let btn_zone_h = 28.0;
+    // Reserve 24px below the pill for the hover-only Grab/Settings handle capsule
+    let btn_zone_h = 24.0;
     let canvas_w = (pill_w + 8.0) as i32;
     let canvas_h = (pill_h + btn_zone_h + 6.0) as i32;
     let mut canvas = Canvas::new(canvas_w, canvas_h);
@@ -394,35 +406,28 @@ pub fn render_pill_overlay(
     let ox = 4.0;
     let oy = 4.0;
     let cx = ox + pill_w * 0.5;
+    let radius = (pill_w * 0.5).min(pill_h * 0.5);
 
-    // 1. Subtle outer drop shadow for the vertical pill
+    // 1. Subtle outer drop shadow (much lighter when not hovered)
+    let shadow_alpha = if is_overlay_hovered { 85 } else { 28 };
     canvas.fill_rounded_rect(
         ox,
-        oy + 1.5,
+        oy + 1.0,
         pill_w,
         pill_h,
-        pill_w * 0.5,
-        Rgba::new(0, 0, 0, 95),
+        radius,
+        Rgba::new(0, 0, 0, shadow_alpha),
         None,
     );
 
-    // 2. Dark glass vertical pill background + subtle border
-    let bg = Rgba::new(15, 18, 26, 224);
-    let border_col = if is_overlay_hovered {
-        Rgba::new(255, 255, 255, 65)
+    // 2. Background without border: very subtle when idle, clearer when hovered
+    let bg = if is_overlay_hovered {
+        Rgba::new(15, 18, 26, 185)
     } else {
-        Rgba::new(255, 255, 255, 36)
+        Rgba::new(15, 18, 26, 72) // Low-visibility translucent background when not hovered
     };
 
-    canvas.fill_rounded_rect(
-        ox,
-        oy,
-        pill_w,
-        pill_h,
-        pill_w * 0.5,
-        bg,
-        Some((1.2, border_col)),
-    );
+    canvas.fill_rounded_rect(ox, oy, pill_w, pill_h, radius, bg, None);
 
     // 3. Render stacked devices vertically (icon + circular battery ring around it)
     if devices.is_empty() {
@@ -450,12 +455,12 @@ pub fn render_pill_overlay(
             // Subtle horizontal divider between stacked devices
             if i > 0 {
                 canvas.stroke_segment(
-                    ox + 9.0,
-                    slot_top - 1.0,
-                    ox + pill_w - 9.0,
-                    slot_top - 1.0,
+                    ox + 8.0,
+                    slot_top,
+                    ox + pill_w - 8.0,
+                    slot_top,
                     1.0,
-                    Rgba::new(255, 255, 255, 20),
+                    Rgba::new(255, 255, 255, if is_overlay_hovered { 24 } else { 12 }),
                 );
             }
 
@@ -467,7 +472,7 @@ pub fn render_pill_overlay(
             };
 
             let ring_cy = if show_percentage {
-                slot_top + 16.5
+                slot_top + 15.0
             } else {
                 slot_top + slot_h * 0.5
             };
@@ -481,7 +486,7 @@ pub fn render_pill_overlay(
                 2.2,
                 0.0,
                 360.0,
-                Rgba::new(255, 255, 255, 28),
+                Rgba::new(255, 255, 255, if is_overlay_hovered { 32 } else { 20 }),
             );
 
             // Colored battery progress ring around the icon
@@ -511,46 +516,79 @@ pub fn render_pill_overlay(
                     format!("{}%", dev.battery_percent)
                 };
                 let text_w = (text_str.len() as f32) * 8.2 - 1.5;
-                let text_x = (cx - text_w * 0.5).max(ox + 3.0);
+                let text_x = (cx - text_w * 0.5).max(ox + 2.5);
                 let text_col = if dev.is_connected {
                     Rgba::new(226, 232, 240, 235)
                 } else {
                     Rgba::new(148, 163, 184, 155)
                 };
-                draw_text_small(&mut canvas, &text_str, text_x, slot_top + 33.5, text_col);
+                draw_text_small(&mut canvas, &text_str, text_x, slot_top + 31.0, text_col);
             }
         }
     }
 
-    // 4. Small Settings / Grab button below the pill — ONLY visible when mouse hovers the overlay!
-    if is_overlay_hovered {
-        let btn_cx = (canvas_w / 2) as f32;
-        let btn_cy = (canvas_h - 15) as f32;
-        let btn_r = SETTINGS_BTN_RADIUS;
+    // 4. Tactile "Grab Grip + Settings" capsule handle below the pill — ONLY visible when mouse hovers the overlay!
+    if is_overlay_hovered || is_dragging {
+        let handle_w = 34.0;
+        let handle_h = 16.0;
+        let hx = cx - handle_w * 0.5;
+        let hy = (canvas_h as f32) - handle_h - 5.0;
+        let h_rad = handle_h * 0.5;
 
         // Shadow
-        canvas.fill_circle(btn_cx, btn_cy + 1.0, btn_r, Rgba::new(0, 0, 0, 110));
+        canvas.fill_rounded_rect(
+            hx,
+            hy + 1.0,
+            handle_w,
+            handle_h,
+            h_rad,
+            Rgba::new(0, 0, 0, 110),
+            None,
+        );
 
-        // Button circle fill & border
-        let btn_bg = if is_btn_hovered {
-            Rgba::new(30, 41, 59, 248)
+        let handle_bg = if is_dragging {
+            Rgba::new(24, 55, 82, 250)
+        } else if is_btn_hovered {
+            Rgba::new(30, 41, 59, 245)
         } else {
-            Rgba::new(18, 22, 32, 235)
+            Rgba::new(18, 22, 32, 225)
         };
-        let btn_border = if is_btn_hovered {
+        let handle_border = if is_dragging || is_btn_hovered {
             Rgba::new(56, 189, 248, 235)
         } else {
-            Rgba::new(255, 255, 255, 70)
+            Rgba::new(255, 255, 255, 65)
         };
-        canvas.fill_circle(btn_cx, btn_cy, btn_r, btn_bg);
-        canvas.stroke_arc(btn_cx, btn_cy, btn_r, 1.2, 0.0, 360.0, btn_border);
 
-        let gear_col = if is_btn_hovered {
+        canvas.fill_rounded_rect(
+            hx,
+            hy,
+            handle_w,
+            handle_h,
+            h_rad,
+            handle_bg,
+            Some((1.15, handle_border)),
+        );
+
+        let fg_col = if is_dragging || is_btn_hovered {
             Rgba::new(56, 189, 248, 255)
         } else {
-            Rgba::new(226, 232, 240, 230)
+            Rgba::new(203, 213, 225, 230)
         };
-        draw_settings_gear_icon(&mut canvas, btn_cx, btn_cy, gear_col);
+
+        let h_cy = hy + handle_h * 0.5;
+        // Left side of handle: 6-dot grab grip (`⠿`)
+        draw_grip_dots(&mut canvas, cx - 6.0, h_cy, fg_col);
+        // Subtle separator line
+        canvas.stroke_segment(
+            cx + 0.5,
+            hy + 3.8,
+            cx + 0.5,
+            hy + handle_h - 3.8,
+            1.0,
+            Rgba::new(255, 255, 255, 35),
+        );
+        // Right side of handle: Settings gear (`⚙`)
+        draw_settings_gear_icon(&mut canvas, cx + 8.0, h_cy, fg_col);
     }
 
     canvas
