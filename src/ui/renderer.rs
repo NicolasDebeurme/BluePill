@@ -390,7 +390,7 @@ pub fn render_pill_overlay(
     let count = devices.len().max(1);
 
     // Compact geometry: when count == 1 and !show_percentage, pill_w == pill_h == 36.0 (perfect circle!)
-    let (pill_w, slot_h, pad_y) = if show_percentage {
+    let (pill_w, slot_h, pad_y): (f32, f32, f32) = if show_percentage {
         (42.0, 44.0, 5.0)
     } else {
         (36.0, 30.0, 3.0)
