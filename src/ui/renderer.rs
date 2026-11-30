@@ -347,16 +347,21 @@ pub fn battery_color(percent: u8, is_connected: bool) -> Rgba {
     }
 }
 
+/// Width of the right-side quick menu button (`⋮`) on the pill
+pub const MENU_BUTTON_WIDTH: f32 = 22.0;
+
 /// Renders the complete BluePill HUD overlay into a Premultiplied ARGB Canvas
 pub fn render_pill_overlay(
     devices: &[WirelessDevice],
     show_percentage: bool,
-    unlocked_drag: bool,
+    is_hovered: bool,
+    lock_clickthrough: bool,
 ) -> Canvas {
     let item_width = if show_percentage { 84.0 } else { 52.0 };
-    let pad_x = 12.0;
+    let pad_left = 12.0;
+    let pad_right = if lock_clickthrough { 12.0 } else { MENU_BUTTON_WIDTH + 6.0 };
     let count = devices.len().max(1);
-    let pill_w = pad_x * 2.0 + (count as f32) * item_width;
+    let pill_w = pad_left + (count as f32) * item_width + pad_right;
     let pill_h = 36.0;
 
     let canvas_w = (pill_w + 8.0) as i32;
@@ -377,12 +382,16 @@ pub fn render_pill_overlay(
         None,
     );
 
-    // 2. Dark glass pill background + subtle border (highlighted blue if drag-unlocked)
-    let bg = Rgba::new(15, 18, 26, 224);
-    let border_col = if unlocked_drag {
-        Rgba::new(56, 189, 248, 220) // Sky blue border when unlocked for dragging
+    // 2. Dark glass pill background + subtle border (illuminated on mouse hover)
+    let bg = if is_hovered {
+        Rgba::new(22, 27, 38, 238)
     } else {
-        Rgba::new(255, 255, 255, 38)
+        Rgba::new(15, 18, 26, 224)
+    };
+    let border_col = if is_hovered {
+        Rgba::new(56, 189, 248, 195) // Soft sky-blue glow when mouse hovers over the pill
+    } else {
+        Rgba::new(255, 255, 255, 42)
     };
 
     canvas.fill_rounded_rect(
@@ -395,12 +404,37 @@ pub fn render_pill_overlay(
         Some((1.2, border_col)),
     );
 
+    let cy = oy + pill_h * 0.5;
+
+    // 3. Draw the discrete 3-dot quick-menu button (`⋮`) on the right side of the pill
+    if !lock_clickthrough {
+        let sep_x = ox + pill_w - MENU_BUTTON_WIDTH - 2.0;
+        canvas.stroke_segment(
+            sep_x,
+            oy + 9.0,
+            sep_x,
+            oy + pill_h - 9.0,
+            1.0,
+            Rgba::new(255, 255, 255, if is_hovered { 45 } else { 22 }),
+        );
+
+        let dots_cx = ox + pill_w - MENU_BUTTON_WIDTH * 0.5 - 1.0;
+        let dot_col = if is_hovered {
+            Rgba::new(56, 189, 248, 245)
+        } else {
+            Rgba::new(148, 163, 184, 175)
+        };
+        for dy in [-5.0f32, 0.0, 5.0] {
+            canvas.fill_circle(dots_cx, cy + dy, 1.35, dot_col);
+        }
+    }
+
     if devices.is_empty() {
         draw_device_icon(
             &mut canvas,
             DeviceKind::Generic,
             ox + 20.0,
-            oy + pill_h * 0.5,
+            cy,
             Rgba::new(148, 163, 184, 190),
         );
         draw_text_small(
@@ -413,9 +447,8 @@ pub fn render_pill_overlay(
         return canvas;
     }
 
-    let cy = oy + pill_h * 0.5;
     for (i, dev) in devices.iter().enumerate() {
-        let slot_x = ox + pad_x + (i as f32) * item_width;
+        let slot_x = ox + pad_left + (i as f32) * item_width;
 
         // Subtle separator between multiple devices
         if i > 0 {

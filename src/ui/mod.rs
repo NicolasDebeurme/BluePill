@@ -16,33 +16,40 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowLongW,
-    GetWindowRect, PostQuitMessage, RegisterClassW, SetTimer, SetWindowLongW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW,
-    CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE, WM_DESTROY,
-    WM_DEVICECHANGE, WM_EXITSIZEMOVE, WM_LBUTTONUP, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongW,
+    GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetTimer,
+    SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW, MSG,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    ULW_ALPHA, WINDOW_EX_STYLE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_EXITSIZEMOVE,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_NCRBUTTONUP,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::bt::{scan_all_devices, WirelessDevice};
 use crate::config::{is_autostart_enabled, set_autostart, AppConfig, DisplayMode, OverlayPosition};
 use crate::tray::{
-    init_tray_icon, remove_tray_icon, show_tray_context_menu, update_tray_tooltip, IDM_AUTOSTART,
-    IDM_DEVICE_BASE, IDM_EXIT, IDM_MODE_ALWAYS, IDM_MODE_FULLSCREEN, IDM_MODE_LOWBAT,
-    IDM_POS_BOTTOMLEFT, IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT, IDM_POS_TOPRIGHT, IDM_REFRESH,
-    IDM_SHOW_DISCONNECTED, IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE, IDM_UNLOCK_DRAG, WM_TRAYICON,
+    enumerate_monitors, init_tray_icon, remove_tray_icon, show_tray_context_menu,
+    update_tray_tooltip, MonitorDesc, IDM_AUTOSTART, IDM_DEVICE_BASE, IDM_EXIT,
+    IDM_LOCK_CLICKTHROUGH, IDM_MODE_ALWAYS, IDM_MODE_FULLSCREEN, IDM_MODE_LOWBAT,
+    IDM_MONITOR_BASE, IDM_POS_BOTTOMLEFT, IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT, IDM_POS_TOPRIGHT,
+    IDM_REFRESH, IDM_SHOW_DISCONNECTED, IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE, WM_TRAYICON,
 };
 
 const TIMER_BATTERY_POLL: usize = 1;
 const TIMER_DEVICE_CHANGE_DEBOUNCE: usize = 2;
+const TIMER_HOVER_WATCH: usize = 3;
+
+const HTCLIENT: isize = 1;
 const HTCAPTION: isize = 2;
 
 struct AppState {
     hwnd: HWND,
     config: AppConfig,
     all_devices: Vec<WirelessDevice>,
+    monitors: Vec<MonitorDesc>,
+    is_hovered: bool,
     last_rendered_width: i32,
     last_rendered_height: i32,
 }
@@ -57,11 +64,13 @@ pub fn run_overlay_app() {
 
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
         let class_name: Vec<u16> = "BluePillOverlayClass\0".encode_utf16().collect();
+        let hcursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
 
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance.into(),
+            hCursor: hcursor,
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
         };
@@ -69,7 +78,7 @@ pub fn run_overlay_app() {
 
         let config = AppConfig::load();
         let mut ex_style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        if !config.unlock_drag {
+        if config.lock_clickthrough {
             ex_style |= WS_EX_TRANSPARENT;
         }
 
@@ -81,7 +90,7 @@ pub fn run_overlay_app() {
             WS_POPUP,
             100,
             40,
-            120,
+            140,
             44,
             HWND::default(),
             None,
@@ -91,6 +100,7 @@ pub fn run_overlay_app() {
         .expect("Failed to create BluePill overlay window");
 
         let devices = scan_all_devices();
+        let monitors = enumerate_monitors();
         init_tray_icon(hwnd, &devices);
 
         STATE.with(|cell| {
@@ -98,14 +108,16 @@ pub fn run_overlay_app() {
                 hwnd,
                 config,
                 all_devices: devices,
-                last_rendered_width: 120,
+                monitors,
+                is_hovered: false,
+                last_rendered_width: 140,
                 last_rendered_height: 44,
             });
         });
 
         refresh_and_redraw(false);
 
-        // Event-driven poll every 30 seconds (0% CPU when idle)
+        // Event-driven battery check every 30 seconds (0% CPU when idle)
         let _ = SetTimer(hwnd, TIMER_BATTERY_POLL, 30_000, None);
 
         let mut msg = MSG::default();
@@ -146,7 +158,12 @@ fn get_filtered_devices(state: &AppState) -> Vec<WirelessDevice> {
         .collect()
 }
 
-fn compute_window_position(state: &AppState, width: i32, height: i32) -> (i32, i32) {
+fn get_active_monitor_work_area(state: &AppState) -> RECT {
+    if !state.monitors.is_empty() {
+        let idx = state.config.monitor_index.min(state.monitors.len() - 1);
+        return state.monitors[idx].work_rect;
+    }
+
     unsafe {
         let mut work_area = RECT {
             left: 0,
@@ -160,33 +177,50 @@ fn compute_window_position(state: &AppState, width: i32, height: i32) -> (i32, i
             Some(&mut work_area as *mut _ as *mut _),
             Default::default(),
         );
-
-        let margin_x = 18;
-        let margin_y = 16;
-
-        match state.config.position {
-            OverlayPosition::TopRight => (work_area.right - width - margin_x, work_area.top + margin_y),
-            OverlayPosition::TopLeft => (work_area.left + margin_x, work_area.top + margin_y),
-            OverlayPosition::BottomRight => (
-                work_area.right - width - margin_x,
-                work_area.bottom - height - margin_y,
-            ),
-            OverlayPosition::BottomLeft => (
-                work_area.left + margin_x,
-                work_area.bottom - height - margin_y,
-            ),
-            OverlayPosition::Custom => (state.config.custom_x, state.config.custom_y),
-        }
+        work_area
     }
 }
 
-fn apply_clickthrough_style(hwnd: HWND, unlock_drag: bool) {
+fn find_monitor_index_for_point(monitors: &[MonitorDesc], x: i32, y: i32) -> Option<usize> {
+    for m in monitors {
+        if x >= m.full_rect.left
+            && x < m.full_rect.right
+            && y >= m.full_rect.top
+            && y < m.full_rect.bottom
+        {
+            return Some(m.index);
+        }
+    }
+    None
+}
+
+fn compute_window_position(state: &AppState, width: i32, height: i32) -> (i32, i32) {
+    let work_area = get_active_monitor_work_area(state);
+    let margin_x = 18;
+    let margin_y = 16;
+
+    match state.config.position {
+        OverlayPosition::TopRight => (work_area.right - width - margin_x, work_area.top + margin_y),
+        OverlayPosition::TopLeft => (work_area.left + margin_x, work_area.top + margin_y),
+        OverlayPosition::BottomRight => (
+            work_area.right - width - margin_x,
+            work_area.bottom - height - margin_y,
+        ),
+        OverlayPosition::BottomLeft => (
+            work_area.left + margin_x,
+            work_area.bottom - height - margin_y,
+        ),
+        OverlayPosition::Custom => (state.config.custom_x, state.config.custom_y),
+    }
+}
+
+fn apply_clickthrough_style(hwnd: HWND, lock_clickthrough: bool) {
     unsafe {
         let cur = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
-        let new_style = if unlock_drag {
-            cur & !WS_EX_TRANSPARENT
-        } else {
+        let new_style = if lock_clickthrough {
             cur | WS_EX_TRANSPARENT
+        } else {
+            cur & !WS_EX_TRANSPARENT
         };
         let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, new_style.0 as i32);
     }
@@ -203,6 +237,7 @@ fn refresh_and_redraw(rescan: bool) {
             let new_devices = scan_all_devices();
             update_tray_tooltip(state.hwnd, &new_devices);
             state.all_devices = new_devices;
+            state.monitors = enumerate_monitors();
         }
 
         let visible_devices = get_filtered_devices(state);
@@ -220,7 +255,8 @@ fn refresh_and_redraw(rescan: bool) {
             let canvas = renderer::render_pill_overlay(
                 &visible_devices,
                 state.config.show_percentage,
-                state.config.unlock_drag,
+                state.is_hovered,
+                state.config.lock_clickthrough,
             );
 
             state.last_rendered_width = canvas.width;
@@ -309,6 +345,19 @@ fn refresh_and_redraw(rescan: bool) {
     });
 }
 
+fn open_popup_menu(hwnd: HWND) {
+    let cmd = STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        if let Some(state) = borrow.as_mut() {
+            state.monitors = enumerate_monitors();
+            show_tray_context_menu(hwnd, &state.config, &state.all_devices, &state.monitors)
+        } else {
+            0
+        }
+    });
+    handle_tray_command(cmd);
+}
+
 fn handle_tray_command(cmd: usize) {
     if cmd == 0 {
         return;
@@ -328,9 +377,13 @@ fn handle_tray_command(cmd: usize) {
                 state.config.visible = !state.config.visible;
                 state.config.save();
             }
-            IDM_UNLOCK_DRAG => {
-                state.config.unlock_drag = !state.config.unlock_drag;
-                apply_clickthrough_style(state.hwnd, state.config.unlock_drag);
+            IDM_LOCK_CLICKTHROUGH => {
+                state.config.lock_clickthrough = !state.config.lock_clickthrough;
+                if state.config.lock_clickthrough {
+                    state.is_hovered = false;
+                }
+                apply_clickthrough_style(state.hwnd, state.config.lock_clickthrough);
+                state.config.save();
             }
             IDM_POS_TOPRIGHT => {
                 state.config.position = OverlayPosition::TopRight;
@@ -385,6 +438,17 @@ fn handle_tray_command(cmd: usize) {
                     state.config.toggle_device(&dev_id);
                 }
             }
+            id if id >= IDM_MONITOR_BASE && id < IDM_MONITOR_BASE + 32 => {
+                let new_mon = id - IDM_MONITOR_BASE;
+                if new_mon < state.monitors.len() {
+                    state.config.monitor_index = new_mon;
+                    // If the user previously dragged the pill to a custom position, snap it to TopRight of the new screen so it's immediately visible
+                    if state.config.position == OverlayPosition::Custom {
+                        state.config.position = OverlayPosition::TopRight;
+                    }
+                    state.config.save();
+                }
+            }
             _ => {}
         }
     });
@@ -404,6 +468,30 @@ fn handle_tray_command(cmd: usize) {
     refresh_and_redraw(need_rescan);
 }
 
+fn set_hovered_state(hwnd: HWND, hovered: bool) {
+    let changed = STATE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        if let Some(state) = borrow.as_mut() {
+            if state.is_hovered != hovered {
+                state.is_hovered = hovered;
+                return true;
+            }
+        }
+        false
+    });
+
+    if changed {
+        unsafe {
+            if hovered {
+                let _ = SetTimer(hwnd, TIMER_HOVER_WATCH, 100, None);
+            } else {
+                let _ = KillTimer(hwnd, TIMER_HOVER_WATCH);
+            }
+        }
+        refresh_and_redraw(false);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -413,35 +501,88 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_TIMER => {
             if wparam.0 == TIMER_BATTERY_POLL || wparam.0 == TIMER_DEVICE_CHANGE_DEBOUNCE {
+                if wparam.0 == TIMER_DEVICE_CHANGE_DEBOUNCE {
+                    let _ = KillTimer(hwnd, TIMER_DEVICE_CHANGE_DEBOUNCE);
+                }
                 refresh_and_redraw(true);
+            } else if wparam.0 == TIMER_HOVER_WATCH {
+                let mut pt = POINT::default();
+                let mut rect = RECT::default();
+                if GetCursorPos(&mut pt).is_ok() && GetWindowRect(hwnd, &mut rect).is_ok() {
+                    let inside = pt.x >= rect.left
+                        && pt.x <= rect.right
+                        && pt.y >= rect.top
+                        && pt.y <= rect.bottom;
+                    if !inside {
+                        set_hovered_state(hwnd, false);
+                    }
+                }
             }
             LRESULT(0)
         }
-        WM_DEVICECHANGE => {
-            // Debounce hardware arrival/removal notifications by 1.5s
-            let _ = SetTimer(hwnd, TIMER_DEVICE_CHANGE_DEBOUNCE, 1500, None);
+        WM_DEVICECHANGE | WM_DISPLAYCHANGE => {
+            let _ = SetTimer(hwnd, TIMER_DEVICE_CHANGE_DEBOUNCE, 1200, None);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE | WM_NCMOUSEMOVE => {
+            set_hovered_state(hwnd, true);
             LRESULT(0)
         }
         WM_NCHITTEST => {
-            // When unlocked for dragging, allow clicking anywhere on the pill to drag it
-            let unlocked = STATE.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .map(|s| s.config.unlock_drag)
-                    .unwrap_or(false)
+            // If not locked in clickthrough mode:
+            // - Right 28px of the pill (`⋮` button) returns HTCLIENT so left-clicking opens the quick menu
+            // - Rest of the pill returns HTCAPTION so dragging moves the pill freely across any monitor
+            let (locked, is_menu_btn) = STATE.with(|cell| {
+                if let Some(state) = cell.borrow().as_ref() {
+                    let mut rect = RECT::default();
+                    let screen_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let on_btn = if GetWindowRect(hwnd, &mut rect).is_ok() {
+                        let local_x = screen_x - rect.left;
+                        local_x >= (rect.right - rect.left - 28)
+                    } else {
+                        false
+                    };
+                    (state.config.lock_clickthrough, on_btn)
+                } else {
+                    (false, false)
+                }
             });
-            if unlocked {
-                LRESULT(HTCAPTION)
-            } else {
+
+            if locked {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else if is_menu_btn {
+                LRESULT(HTCLIENT)
+            } else {
+                LRESULT(HTCAPTION)
             }
         }
+        WM_LBUTTONUP => {
+            // Left-click on the `⋮` quick-menu button on the right side of the pill
+            open_popup_menu(hwnd);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP | WM_NCRBUTTONUP | WM_NCLBUTTONUP => {
+            if msg == WM_RBUTTONUP || msg == WM_NCRBUTTONUP {
+                // Right-click anywhere on the pill opens the quick menu
+                open_popup_menu(hwnd);
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_EXITSIZEMOVE => {
-            // Save new custom X/Y after user drags the overlay
+            // Save new custom X/Y and detect which monitor the overlay was dragged onto
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect).is_ok() {
                 STATE.with(|cell| {
                     if let Some(state) = cell.borrow_mut().as_mut() {
+                        state.monitors = enumerate_monitors();
+                        let center_x = (rect.left + rect.right) / 2;
+                        let center_y = (rect.top + rect.bottom) / 2;
+                        if let Some(mon_idx) =
+                            find_monitor_index_for_point(&state.monitors, center_x, center_y)
+                        {
+                            state.config.monitor_index = mon_idx;
+                        }
                         state.config.position = OverlayPosition::Custom;
                         state.config.custom_x = rect.left;
                         state.config.custom_y = rect.top;
@@ -454,14 +595,7 @@ unsafe extern "system" fn wnd_proc(
         WM_TRAYICON => {
             let mouse_msg = (lparam.0 & 0xFFFF) as u32;
             if mouse_msg == WM_RBUTTONUP || mouse_msg == WM_LBUTTONUP {
-                let cmd = STATE.with(|cell| {
-                    if let Some(state) = cell.borrow().as_ref() {
-                        show_tray_context_menu(hwnd, &state.config, &state.all_devices)
-                    } else {
-                        0
-                    }
-                });
-                handle_tray_command(cmd);
+                open_popup_menu(hwnd);
             }
             LRESULT(0)
         }

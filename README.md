@@ -31,12 +31,14 @@
 ## 🖥️ Usage / Utilisation
 
 1. **Lancer l'overlay** : Double-clique sur `bluepill.exe`. Une petite pilule translucide s'affiche en haut à droite de l'écran, ainsi qu'une icône **BluePill** dans la zone de notification (System Tray).
-2. **Personnaliser les appareils affichés** :
-   - Fais un **clic droit** (ou clic gauche) sur l'icône BluePill dans le System Tray.
-   - Dans la section **`── Périphériques (Cliquer pour afficher/masquer) ──`**, clique sur n'importe quel appareil (🎧 Casque, 🎮 Manette, 🖱️ Souris, ⌨️ Clavier, 📱 Téléphone) pour l'afficher (`✔`) ou le masquer dans l'overlay.
-3. **Déplacer l'overlay** :
-   - Choisis l'un des 4 coins de l'écran via **`Position à l'écran`**, OU
-   - Clique sur **`Déverrouiller position (Glisser à la souris)`** : la bordure de la pilule devient bleue, glisse-la où tu veux avec la souris, puis reclique sur l'option pour la verrouiller en mode *click-through*.
+2. **Déplacer l'overlay à la souris (et d'un écran à l'autre)** :
+   - Passe simplement ta souris sur la pilule (elle s'illumine d'un fin contour bleu) et **clique-glisse (clic gauche maintenu)** pour la déplacer librement où tu veux sur ton écran ou vers un second/troisième écran !
+3. **Ouvrir le menu rapide directement depuis l'overlay** :
+   - Clique sur le petit bouton **`⋮`** à droite de la pilule (ou fais un **clic droit** n'importe où sur la pilule, ou sur l'icône du System Tray) pour ouvrir le menu rapide :
+     - **Activer / Désactiver des appareils** : Dans **`── Périphériques (Cliquer pour activer/désactiver) ──`**, coche ou décoche individuellement n'importe quel appareil (🎧 Casque, 🎮 Manette, 🖱️ Souris, ⌨️ Clavier, 📱 Téléphone).
+     - **🖥️ Changer d'écran** : Bascule instantanément l'overlay sur n'importe lequel de tes écrans (`Écran 1 (Principal)`, `Écran 2`, etc.).
+     - **📐 Position / Coin de l'écran** : Place l'overlay dans l'un des 4 coins de l'écran actif, ou garde ta position libre.
+     - **🔒 Verrouiller (Click-through / Mode Jeu)** : Active cette option si tu veux que la pilule ignore totalement la souris et laisse passer les clics à travers elle pendant un jeu.
 4. **Outil de diagnostic CLI** :
    ```powershell
    .\bluepill.exe --diag

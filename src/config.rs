@@ -29,12 +29,13 @@ pub enum DisplayMode {
 pub struct AppConfig {
     pub visible: bool,
     pub position: OverlayPosition,
+    pub monitor_index: usize,
     pub custom_x: i32,
     pub custom_y: i32,
     pub display_mode: DisplayMode,
     pub show_percentage: bool,
     pub show_disconnected: bool,
-    pub unlock_drag: bool,
+    pub lock_clickthrough: bool,
     pub disabled_devices: HashSet<String>,
 }
 
@@ -43,12 +44,14 @@ impl Default for AppConfig {
         Self {
             visible: true,
             position: OverlayPosition::TopRight,
+            monitor_index: 0,
             custom_x: 100,
             custom_y: 40,
             display_mode: DisplayMode::Always,
             show_percentage: true,
             show_disconnected: true,
-            unlock_drag: false,
+            // Interactive by default: hover to drag across screens or click menu button / right-click
+            lock_clickthrough: false,
             disabled_devices: HashSet::new(),
         }
     }
@@ -94,6 +97,11 @@ impl AppConfig {
                         _ => OverlayPosition::TopRight,
                     }
                 }
+                "monitor_index" => {
+                    if let Ok(idx) = val.parse::<usize>() {
+                        cfg.monitor_index = idx;
+                    }
+                }
                 "custom_x" => {
                     if let Ok(x) = val.parse::<i32>() {
                         cfg.custom_x = x;
@@ -113,6 +121,7 @@ impl AppConfig {
                 }
                 "show_percentage" => cfg.show_percentage = val != "false",
                 "show_disconnected" => cfg.show_disconnected = val != "false",
+                "lock_clickthrough" => cfg.lock_clickthrough = val == "true",
                 "disabled_devices" => {
                     cfg.disabled_devices.clear();
                     for item in val.split('|') {
@@ -149,19 +158,23 @@ impl AppConfig {
             "# BluePill Configuration\n\
              visible = {}\n\
              position = \"{}\"\n\
+             monitor_index = {}\n\
              custom_x = {}\n\
              custom_y = {}\n\
              display_mode = \"{}\"\n\
              show_percentage = {}\n\
              show_disconnected = {}\n\
+             lock_clickthrough = {}\n\
              disabled_devices = \"{}\"\n",
             self.visible,
             pos_str,
+            self.monitor_index,
             self.custom_x,
             self.custom_y,
             mode_str,
             self.show_percentage,
             self.show_disconnected,
+            self.lock_clickthrough,
             disabled_joined
         );
 
