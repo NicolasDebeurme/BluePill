@@ -1,0 +1,6 @@
+/target
+Cargo.lock
+bluepill.ini
+config.toml
+*.pdb
+*.log
