@@ -48,9 +48,9 @@ impl Default for AppConfig {
             custom_x: 100,
             custom_y: 40,
             display_mode: DisplayMode::Always,
-            show_percentage: true,
+            // Default: compact icon + circular battery ring only (no percentage text)
+            show_percentage: false,
             show_disconnected: true,
-            // Interactive by default: hover to drag across screens or click menu button / right-click
             lock_clickthrough: false,
             disabled_devices: HashSet::new(),
         }
@@ -119,7 +119,7 @@ impl AppConfig {
                         _ => DisplayMode::Always,
                     }
                 }
-                "show_percentage" => cfg.show_percentage = val != "false",
+                "show_percentage" => cfg.show_percentage = val == "true",
                 "show_disconnected" => cfg.show_disconnected = val != "false",
                 "lock_clickthrough" => cfg.lock_clickthrough = val == "true",
                 "disabled_devices" => {

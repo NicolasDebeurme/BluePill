@@ -347,51 +347,71 @@ pub fn battery_color(percent: u8, is_connected: bool) -> Rgba {
     }
 }
 
-/// Width of the right-side quick menu button (`⋮`) on the pill
-pub const MENU_BUTTON_WIDTH: f32 = 22.0;
+/// Size and local bounding box of the small Settings / Grab button at the bottom of the vertical pill
+pub const SETTINGS_BTN_RADIUS: f32 = 11.0;
 
-/// Renders the complete BluePill HUD overlay into a Premultiplied ARGB Canvas
+pub fn get_settings_button_local_rect(canvas_w: i32, canvas_h: i32) -> (i32, i32, i32, i32) {
+    let cx = canvas_w / 2;
+    let cy = canvas_h - 15;
+    let r = 12;
+    (cx - r, cy - r, cx + r, cy + r)
+}
+
+/// Draws a small gear / grab icon centered at (cx, cy)
+fn draw_settings_gear_icon(canvas: &mut Canvas, cx: f32, cy: f32, color: Rgba) {
+    // Center ring
+    canvas.stroke_arc(cx, cy, 3.2, 1.5, 0.0, 360.0, color);
+    // 6 gear teeth around the ring
+    for i in 0..6 {
+        let angle_rad = (i as f32 * 60.0).to_radians();
+        let tx = cx + angle_rad.sin() * 5.2;
+        let ty = cy - angle_rad.cos() * 5.2;
+        canvas.fill_circle(tx, ty, 1.15, color);
+    }
+}
+
+/// Renders the vertical BluePill HUD overlay into a Premultiplied ARGB Canvas.
+/// - `is_overlay_hovered`: mouse is over the overlay component -> reveals the small Settings/Grab button
+/// - `is_btn_hovered`: mouse is directly over the small Settings/Grab button -> highlights the button
 pub fn render_pill_overlay(
     devices: &[WirelessDevice],
     show_percentage: bool,
-    is_hovered: bool,
-    lock_clickthrough: bool,
+    is_overlay_hovered: bool,
+    is_btn_hovered: bool,
 ) -> Canvas {
-    let item_width = if show_percentage { 84.0 } else { 52.0 };
-    let pad_left = 12.0;
-    let pad_right = if lock_clickthrough { 12.0 } else { MENU_BUTTON_WIDTH + 6.0 };
+    let slot_h = if show_percentage { 48.0 } else { 36.0 };
+    let pad_y = 8.0;
     let count = devices.len().max(1);
-    let pill_w = pad_left + (count as f32) * item_width + pad_right;
-    let pill_h = 36.0;
+    let pill_w = if show_percentage { 44.0 } else { 38.0 };
+    let pill_h = pad_y * 2.0 + (count as f32) * slot_h;
 
+    // Reserve 28px below the pill for the small hover-only Settings/Grab button so icons never jump
+    let btn_zone_h = 28.0;
     let canvas_w = (pill_w + 8.0) as i32;
-    let canvas_h = (pill_h + 8.0) as i32;
+    let canvas_h = (pill_h + btn_zone_h + 6.0) as i32;
     let mut canvas = Canvas::new(canvas_w, canvas_h);
 
     let ox = 4.0;
     let oy = 4.0;
+    let cx = ox + pill_w * 0.5;
 
-    // 1. Subtle outer shadow
+    // 1. Subtle outer drop shadow for the vertical pill
     canvas.fill_rounded_rect(
         ox,
         oy + 1.5,
         pill_w,
         pill_h,
-        pill_h * 0.5,
+        pill_w * 0.5,
         Rgba::new(0, 0, 0, 95),
         None,
     );
 
-    // 2. Dark glass pill background + subtle border (illuminated on mouse hover)
-    let bg = if is_hovered {
-        Rgba::new(22, 27, 38, 238)
+    // 2. Dark glass vertical pill background + subtle border
+    let bg = Rgba::new(15, 18, 26, 224);
+    let border_col = if is_overlay_hovered {
+        Rgba::new(255, 255, 255, 65)
     } else {
-        Rgba::new(15, 18, 26, 224)
-    };
-    let border_col = if is_hovered {
-        Rgba::new(56, 189, 248, 195) // Soft sky-blue glow when mouse hovers over the pill
-    } else {
-        Rgba::new(255, 255, 255, 42)
+        Rgba::new(255, 255, 255, 36)
     };
 
     canvas.fill_rounded_rect(
@@ -399,140 +419,138 @@ pub fn render_pill_overlay(
         oy,
         pill_w,
         pill_h,
-        pill_h * 0.5,
+        pill_w * 0.5,
         bg,
         Some((1.2, border_col)),
     );
 
-    let cy = oy + pill_h * 0.5;
-
-    // 3. Draw the discrete 3-dot quick-menu button (`⋮`) on the right side of the pill
-    if !lock_clickthrough {
-        let sep_x = ox + pill_w - MENU_BUTTON_WIDTH - 2.0;
-        canvas.stroke_segment(
-            sep_x,
-            oy + 9.0,
-            sep_x,
-            oy + pill_h - 9.0,
-            1.0,
-            Rgba::new(255, 255, 255, if is_hovered { 45 } else { 22 }),
-        );
-
-        let dots_cx = ox + pill_w - MENU_BUTTON_WIDTH * 0.5 - 1.0;
-        let dot_col = if is_hovered {
-            Rgba::new(56, 189, 248, 245)
-        } else {
-            Rgba::new(148, 163, 184, 175)
-        };
-        for dy in [-5.0f32, 0.0, 5.0] {
-            canvas.fill_circle(dots_cx, cy + dy, 1.35, dot_col);
-        }
-    }
-
+    // 3. Render stacked devices vertically (icon + circular battery ring around it)
     if devices.is_empty() {
-        draw_device_icon(
-            &mut canvas,
-            DeviceKind::Generic,
-            ox + 20.0,
-            cy,
-            Rgba::new(148, 163, 184, 190),
-        );
-        draw_text_small(
-            &mut canvas,
-            "--%",
-            ox + 34.0,
-            oy + 14.0,
-            Rgba::new(148, 163, 184, 190),
-        );
-        return canvas;
-    }
-
-    for (i, dev) in devices.iter().enumerate() {
-        let slot_x = ox + pad_left + (i as f32) * item_width;
-
-        // Subtle separator between multiple devices
-        if i > 0 {
-            canvas.stroke_segment(
-                slot_x - 5.0,
-                oy + 9.0,
-                slot_x - 5.0,
-                oy + pill_h - 9.0,
-                1.0,
-                Rgba::new(255, 255, 255, 24),
-            );
-        }
-
-        let b_col = battery_color(dev.battery_percent, dev.is_connected);
-        let icon_col = if dev.is_connected {
-            Rgba::new(241, 245, 249, 245)
-        } else {
-            Rgba::new(148, 163, 184, 155)
-        };
-
-        // 1. Device vector icon encircled by battery progress ring
-        let ring_cx = slot_x + 14.0;
-        let ring_cy = cy;
-        let ring_r = 12.2;
-
-        // Track ring
+        let ring_cy = oy + pill_h * 0.5;
         canvas.stroke_arc(
-            ring_cx,
+            cx,
             ring_cy,
-            ring_r,
+            12.2,
             2.1,
             0.0,
             360.0,
             Rgba::new(255, 255, 255, 28),
         );
+        draw_device_icon(
+            &mut canvas,
+            DeviceKind::Generic,
+            cx,
+            ring_cy,
+            Rgba::new(148, 163, 184, 190),
+        );
+    } else {
+        for (i, dev) in devices.iter().enumerate() {
+            let slot_top = oy + pad_y + (i as f32) * slot_h;
 
-        // Battery level ring arc (clockwise from top)
-        if dev.battery_percent > 0 {
-            let sweep = ((dev.battery_percent.min(100) as f32) / 100.0) * 359.9;
-            canvas.stroke_arc(ring_cx, ring_cy, ring_r, 2.2, 0.0, sweep, b_col);
-        }
+            // Subtle horizontal divider between stacked devices
+            if i > 0 {
+                canvas.stroke_segment(
+                    ox + 9.0,
+                    slot_top - 1.0,
+                    ox + pill_w - 9.0,
+                    slot_top - 1.0,
+                    1.0,
+                    Rgba::new(255, 255, 255, 20),
+                );
+            }
 
-        // Vector pictogram inside the ring
-        draw_device_icon(&mut canvas, dev.kind, ring_cx, ring_cy, icon_col);
-
-        // Small charging dot or disconnected indicator
-        if dev.is_charging {
-            canvas.fill_circle(ring_cx + 9.5, ring_cy - 9.5, 2.8, Rgba::new(56, 189, 248, 255));
-        }
-
-        // 2. Percentage text + mini battery bar if enabled
-        if show_percentage {
-            let text_str = if !dev.is_connected && dev.battery_percent == 0 {
-                "OFF".to_string()
+            let b_col = battery_color(dev.battery_percent, dev.is_connected);
+            let icon_col = if dev.is_connected {
+                Rgba::new(241, 245, 249, 245)
             } else {
-                format!("{}%", dev.battery_percent)
+                Rgba::new(148, 163, 184, 150)
             };
-            let text_x = slot_x + 32.0;
-            let text_col = if dev.is_connected {
-                Rgba::new(241, 245, 249, 240)
-            } else {
-                Rgba::new(148, 163, 184, 160)
-            };
-            draw_text_small(&mut canvas, &text_str, text_x, cy - 6.5, text_col);
 
-            // Mini sleek horizontal battery bar underneath the percentage text
-            let bar_w = 34.0;
-            let bar_h = 3.2;
-            let bar_x = text_x;
-            let bar_y = cy + 5.5;
-            canvas.fill_rounded_rect(
-                bar_x,
-                bar_y,
-                bar_w,
-                bar_h,
-                1.6,
-                Rgba::new(255, 255, 255, 30),
-                None,
+            let ring_cy = if show_percentage {
+                slot_top + 16.5
+            } else {
+                slot_top + slot_h * 0.5
+            };
+            let ring_r = 12.2;
+
+            // Background track ring
+            canvas.stroke_arc(
+                cx,
+                ring_cy,
+                ring_r,
+                2.2,
+                0.0,
+                360.0,
+                Rgba::new(255, 255, 255, 28),
             );
-            let fill_w = (bar_w * (dev.battery_percent.min(100) as f32 / 100.0)).max(2.5);
+
+            // Colored battery progress ring around the icon
             if dev.battery_percent > 0 {
-                canvas.fill_rounded_rect(bar_x, bar_y, fill_w, bar_h, 1.6, b_col, None);
+                let sweep = ((dev.battery_percent.min(100) as f32) / 100.0) * 359.9;
+                canvas.stroke_arc(cx, ring_cy, ring_r, 2.3, 0.0, sweep, b_col);
+            }
+
+            // Device vector pictogram centered inside the battery ring
+            draw_device_icon(&mut canvas, dev.kind, cx, ring_cy, icon_col);
+
+            // Small charging indicator dot on top-right of the ring
+            if dev.is_charging {
+                canvas.fill_circle(
+                    cx + 9.0,
+                    ring_cy - 9.0,
+                    2.6,
+                    Rgba::new(56, 189, 248, 255),
+                );
+            }
+
+            // Optional percentage text centered below the ring (off by default)
+            if show_percentage {
+                let text_str = if !dev.is_connected && dev.battery_percent == 0 {
+                    "--".to_string()
+                } else {
+                    format!("{}%", dev.battery_percent)
+                };
+                let text_w = (text_str.len() as f32) * 8.2 - 1.5;
+                let text_x = (cx - text_w * 0.5).max(ox + 3.0);
+                let text_col = if dev.is_connected {
+                    Rgba::new(226, 232, 240, 235)
+                } else {
+                    Rgba::new(148, 163, 184, 155)
+                };
+                draw_text_small(&mut canvas, &text_str, text_x, slot_top + 33.5, text_col);
             }
         }
+    }
+
+    // 4. Small Settings / Grab button below the pill — ONLY visible when mouse hovers the overlay!
+    if is_overlay_hovered {
+        let btn_cx = (canvas_w / 2) as f32;
+        let btn_cy = (canvas_h - 15) as f32;
+        let btn_r = SETTINGS_BTN_RADIUS;
+
+        // Shadow
+        canvas.fill_circle(btn_cx, btn_cy + 1.0, btn_r, Rgba::new(0, 0, 0, 110));
+
+        // Button circle fill & border
+        let btn_bg = if is_btn_hovered {
+            Rgba::new(30, 41, 59, 248)
+        } else {
+            Rgba::new(18, 22, 32, 235)
+        };
+        let btn_border = if is_btn_hovered {
+            Rgba::new(56, 189, 248, 235)
+        } else {
+            Rgba::new(255, 255, 255, 70)
+        };
+        canvas.fill_circle(btn_cx, btn_cy, btn_r, btn_bg);
+        canvas.stroke_arc(btn_cx, btn_cy, btn_r, 1.2, 0.0, 360.0, btn_border);
+
+        let gear_col = if is_btn_hovered {
+            Rgba::new(56, 189, 248, 255)
+        } else {
+            Rgba::new(226, 232, 240, 230)
+        };
+        draw_settings_gear_icon(&mut canvas, btn_cx, btn_cy, gear_col);
     }
 
     canvas
