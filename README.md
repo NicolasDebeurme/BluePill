@@ -55,7 +55,7 @@
 
 ### Compilation Release optimisée
 ```powershell
-git clone https://github.com/<ton-pseudo>/BluePill.git
+git clone https://github.com/NicolasDebeurme/BluePill.git
 cd BluePill
 cargo build --release
 ```

@@ -5,7 +5,7 @@ edition = "2021"
 authors = ["Nicolas"]
 description = "BluePill — Ultra-lightweight Windows HUD overlay for Bluetooth & Wireless device batteries (<5MB RAM, 0% CPU)"
 license = "MIT"
-repository = "https://github.com/nicolas/BluePill"
+repository = "https://github.com/NicolasDebeurme/BluePill"
 
 [dependencies.windows]
 version = "0.58"
