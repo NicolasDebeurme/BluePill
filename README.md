@@ -1,6 +1,11 @@
 # 💊 BluePill — Zero-RAM Wireless & Bluetooth Battery HUD for Windows
 
-> **Ultra-lightweight native Windows overlay (`< 3 MB RAM`, `0% CPU` idle, `< 500 KB` portable `.exe`)** displaying real-time battery levels for your Bluetooth and 2.4 GHz wireless peripherals (Headsets, Mice, Keyboards, Gamepads, Phones) with discrete vector pictograms.
+> **Ultra-lightweight native Windows overlay (`< 5 MB RAM`, `0% CPU` idle, `< 500 KB` portable `.exe`)** displaying real-time battery levels for your Bluetooth and 2.4 GHz wireless peripherals (Headsets, Mice, Keyboards, Gamepads, Phones) with discrete vector pictograms.
+
+## ⬇️ Download / Téléchargement direct
+
+- **[Télécharger `bluepill.exe` (dernière version)](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/bluepill.exe)** — Un seul fichier portable, aucune installation requise !
+- *(Note Windows SmartScreen : comme le binaire open-source n'est pas signé par un certificat payant, Windows Defender peut afficher un avertissement au premier lancement. Clique sur **« Informations complémentaires » → « Exécuter quand même »**. Le `.exe` est compilé publiquement par GitHub Actions directement depuis ce code source.)*
 
 ---
 

@@ -1,6 +1,6 @@
 [package]
 name = "bluepill"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["Nicolas"]
 description = "BluePill — Ultra-lightweight Windows HUD overlay for Bluetooth & Wireless device batteries (<5MB RAM, 0% CPU)"
