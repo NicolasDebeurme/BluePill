@@ -309,8 +309,16 @@ unsafe fn query_single_slot_blocking(device_path: &str, dev_idx: u8) -> Option<H
             let mv = ((resp[4] as u16) << 8) | (resp[5] as u16);
             let flags = resp[6];
             if mv > 2500 {
-                let pct = lipo_mv_to_percent(mv);
-                let charging = (flags & 0x02) != 0 || flags == 0x03;
+                // Logitech 0x1F20 flags: 0x01 = discharging, 0x03 = charging, 0x07 = charge complete (full)
+                let charge_complete = flags == 0x07;
+                let charging = !charge_complete && ((flags & 0x02) != 0 || flags == 0x03);
+                let pct = if charge_complete {
+                    100
+                } else if charging {
+                    lipo_charging_mv_to_percent(mv)
+                } else {
+                    lipo_mv_to_percent(mv)
+                };
                 battery_info = Some((pct, charging, true));
             } else {
                 battery_info = Some((0, false, false));
@@ -353,8 +361,12 @@ unsafe fn query_single_slot_blocking(device_path: &str, dev_idx: u8) -> Option<H
                 let mv = ((resp[4] as u16) << 8) | (resp[5] as u16);
                 let flags = resp[6];
                 if mv > 2500 {
-                    let pct = lipo_mv_to_percent(mv);
                     let charging = (flags & 0x80) != 0;
+                    let pct = if charging {
+                        lipo_charging_mv_to_percent(mv)
+                    } else {
+                        lipo_mv_to_percent(mv)
+                    };
                     battery_info = Some((pct, charging, true));
                 }
             }
@@ -457,30 +469,54 @@ unsafe fn hidpp_request(
     None
 }
 
-/// Piecewise linear Li-Po discharge curve for Logitech wireless headsets (3500mV = 0%, 4140mV = 100%)
+/// Piecewise linear Li-Po discharge curve calibrated for Logitech G PRO X / G533 / G733 wireless headsets
 fn lipo_mv_to_percent(mv: u16) -> u8 {
     const TABLE: &[(u16, u8)] = &[
-        (4140, 100),
+        (4150, 100),
         (4060, 90),
         (3980, 80),
-        (3910, 70),
-        (3850, 60),
-        (3800, 50),
-        (3750, 40),
-        (3700, 30),
-        (3650, 20),
-        (3580, 10),
-        (3500, 0),
+        (3900, 70),
+        (3860, 60),
+        (3830, 50),
+        (3805, 40),
+        (3780, 30),
+        (3740, 20),
+        (3705, 10),
+        (3670, 5),
+        (3320, 0),
     ];
+    interpolate_mv_table(mv, TABLE)
+}
 
-    if mv >= TABLE[0].0 {
-        return 100;
+/// Compensated Li-Po charging voltage curve: USB charging current raises ADC terminal voltage
+/// by ~250-310 mV during CC phase before tapering near 4200 mV in CV phase.
+fn lipo_charging_mv_to_percent(mv: u16) -> u8 {
+    const TABLE: &[(u16, u8)] = &[
+        (4215, 100),
+        (4205, 95),
+        (4192, 90),
+        (4175, 80),
+        (4155, 70),
+        (4132, 60),
+        (4105, 50),
+        (4075, 40),
+        (4040, 30),
+        (3990, 20),
+        (3920, 10),
+        (3800, 1),
+    ];
+    interpolate_mv_table(mv, TABLE)
+}
+
+fn interpolate_mv_table(mv: u16, table: &[(u16, u8)]) -> u8 {
+    if mv >= table[0].0 {
+        return table[0].1;
     }
-    if mv <= TABLE[TABLE.len() - 1].0 {
-        return 1;
+    if mv <= table[table.len() - 1].0 {
+        return table[table.len() - 1].1.max(1);
     }
 
-    for window in TABLE.windows(2) {
+    for window in table.windows(2) {
         let (hi_mv, hi_pct) = window[0];
         let (lo_mv, lo_pct) = window[1];
         if mv <= hi_mv && mv >= lo_mv {
