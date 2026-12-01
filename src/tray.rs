@@ -28,6 +28,7 @@ pub const IDM_AUTOSTART: usize = 1005;
 pub const IDM_REFRESH: usize = 1006;
 pub const IDM_EXIT: usize = 1007;
 pub const IDM_CLOSE_MENU: usize = 1008;
+pub const IDM_CHECK_UPDATES: usize = 1009;
 
 pub const IDM_POS_TOPRIGHT: usize = 1101;
 pub const IDM_POS_TOPLEFT: usize = 1102;
@@ -265,7 +266,9 @@ pub fn show_tray_context_menu_at(
                 } else {
                     MF_STRING | MF_UNCHECKED
                 };
-                let status_tag = if dev.is_connected {
+                let status_tag = if dev.is_charging {
+                    "⚡ En charge"
+                } else if dev.is_connected {
                     "Connecté"
                 } else {
                     "Hors-ligne"
@@ -431,7 +434,7 @@ pub fn show_tray_context_menu_at(
             hmenu,
             vis_flags,
             IDM_TOGGLE_VISIBLE,
-            PCWSTR(to_wide("Afficher l'overlay BluePill").as_ptr()),
+            PCWSTR(to_wide("Afficher l'overlay BluePill (Ctrl+Alt+B)").as_ptr()),
         );
 
         let lock_flags = if config.lock_clickthrough {
@@ -465,6 +468,16 @@ pub fn show_tray_context_menu_at(
             MF_STRING,
             IDM_REFRESH,
             PCWSTR(to_wide("🔄 Rafraîchir les batteries").as_ptr()),
+        );
+        let update_lbl = format!(
+            "🌐 Vérifier les mises à jour (v{})",
+            crate::updater::CURRENT_VERSION
+        );
+        let _ = AppendMenuW(
+            hmenu,
+            MF_STRING,
+            IDM_CHECK_UPDATES,
+            PCWSTR(to_wide(&update_lbl).as_ptr()),
         );
         let _ = AppendMenuW(
             hmenu,

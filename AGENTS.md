@@ -20,8 +20,10 @@
 
 ## Module Structure
 - `src/bt/pnp.rs`: Reads `DEVPKEY_Bluetooth_Battery` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2`), `DEVPKEY_Device_IsConnected`, `DEVPKEY_Device_ContainerId`, and `DEVPKEY_DeviceContainer_Category`.
-- `src/bt/hidpp.rs`: Direct Logitech HID++ 2.0 protocol over USB 2.4GHz Lightspeed/Unifying receivers (`0x1F20` ADC Measurement for PRO X Wireless Headset, `0x1004` Unified Battery, `0x1000` Battery Status, `0x1001` Battery Voltage).
+- `src/bt/hidpp.rs`: Direct Logitech HID++ 2.0 protocol over USB 2.4GHz Lightspeed/Unifying/Bolt receivers (direct `0xFF` + multi-slot `0x01..=0x06`, `0x1F20` ADC Measurement for PRO X Wireless Headset, `0x1004` Unified Battery, `0x1000` Battery Status, `0x1001` Battery Voltage, `0x0005` DeviceName).
+- `src/bt/hid_brands.rs`: Multi-brand 2.4GHz HID & controller battery readers (SteelSeries Arctis/Nova, Corsair Void/HS70, HyperX Cloud Alpha/Flight, Razer 90-byte Feature Report `0x07`, Sony DualSense/DualShock 4).
 - `src/bt/ble.rs`: WinRT BLE GATT Battery Service (`0x180F` / Characteristic `0x2A19`) fallback.
-- `src/ui/renderer.rs`: Pure-Rust sub-pixel SDF (Signed Distance Field) vector graphics rasterizer producing a 32-bit premultiplied ARGB buffer for `UpdateLayeredWindow`.
-- `src/tray.rs`: In-memory 16x16 HICON generator and Win32 popup menu with per-device enable/disable checkboxes.
+- `src/ui/renderer.rs`: Pure-Rust sub-pixel SDF vector graphics rasterizer (vertical pill / circular single-item shape, hover device tooltip, animated charging shimmer + lightning bolt) producing a 32-bit premultiplied ARGB buffer for `UpdateLayeredWindow`.
+- `src/tray.rs`: In-memory 16x16 HICON generator and persistent Win32 popup menu with per-device checkboxes, multi-monitor switcher, and update checker.
+- `src/updater.rs`: Zero-dependency GitHub Releases update checker using native `WinHttp`.
 - `src/config.rs`: Zero-dependency `config.toml` parser/serializer and Windows `HKCU\...\Run` autostart helper.

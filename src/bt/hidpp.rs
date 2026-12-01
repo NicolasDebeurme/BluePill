@@ -10,8 +10,8 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
-    HidD_GetHidGuid, HidD_GetPreparsedData, HidD_GetProductString, HidP_GetCaps, HIDP_CAPS,
-    HIDP_STATUS_SUCCESS, PHIDP_PREPARSED_DATA,
+    HidD_FreePreparsedData, HidD_GetHidGuid, HidD_GetPreparsedData, HidD_GetProductString,
+    HidP_GetCaps, HIDP_CAPS, HIDP_STATUS_SUCCESS, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{
@@ -21,7 +21,17 @@ use windows::Win32::Storage::FileSystem::{
 
 use super::{DeviceKind, WirelessDevice};
 
-/// Scans Logitech HID++ 2.0 wireless devices (e.g. PRO X Wireless Gaming Headset, G Pro Superlight, etc.)
+struct HidppSlotResult {
+    dev_idx: u8,
+    name_override: Option<String>,
+    percent: u8,
+    charging: bool,
+    connected: bool,
+}
+
+/// Scans Logitech HID++ 2.0 wireless devices:
+/// - Direct Lightspeed headsets (PRO X Wireless, G733, G535, G935) via dev_idx 0xFF
+/// - Multi-device Unifying / Bolt / Lightspeed receivers (slots 0x01..=0x06) for mice & keyboards
 pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
     let mut devices: HashMap<String, WirelessDevice> = HashMap::new();
 
@@ -48,14 +58,8 @@ pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
                 ..Default::default()
             };
 
-            if SetupDiEnumDeviceInterfaces(
-                hdevinfo,
-                None,
-                &hid_guid,
-                index,
-                &mut iface_data,
-            )
-            .is_err()
+            if SetupDiEnumDeviceInterfaces(hdevinfo, None, &hid_guid, index, &mut iface_data)
+                .is_err()
             {
                 break;
             }
@@ -71,7 +75,10 @@ pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
                 continue;
             }
 
-            let wide_path: Vec<u16> = device_path.encode_utf16().chain(std::iter::once(0)).collect();
+            let wide_path: Vec<u16> = device_path
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             let Ok(handle) = CreateFileW(
                 PCWSTR(wide_path.as_ptr()),
                 (GENERIC_READ | GENERIC_WRITE).0,
@@ -94,11 +101,11 @@ pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
             if HidD_GetPreparsedData(handle, &mut preparsed).as_bool() {
                 let mut caps = HIDP_CAPS::default();
                 if HidP_GetCaps(preparsed, &mut caps) == HIDP_STATUS_SUCCESS {
-                    // Logitech HID++ vendor usage pages: 0xFF00, 0xFF43, 0xFFA0 with 20-byte output report
                     if caps.UsagePage >= 0xFF00 && caps.OutputReportByteLength == 20 {
                         is_hidpp_long = true;
                     }
                 }
+                let _ = HidD_FreePreparsedData(preparsed);
             }
 
             if !is_hidpp_long {
@@ -106,9 +113,9 @@ pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
                 continue;
             }
 
-            // Read Product Name
+            // Read USB Receiver / Device Product Name
             let mut prod_buf = [0u16; 128];
-            let product_name = if HidD_GetProductString(
+            let usb_product_name = if HidD_GetProductString(
                 handle,
                 prod_buf.as_mut_ptr() as *mut _,
                 (prod_buf.len() * 2) as u32,
@@ -119,7 +126,9 @@ pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
                     .iter()
                     .position(|&c| c == 0)
                     .unwrap_or(prod_buf.len());
-                let s = String::from_utf16_lossy(&prod_buf[..len]).trim().to_string();
+                let s = String::from_utf16_lossy(&prod_buf[..len])
+                    .trim()
+                    .to_string();
                 if s.is_empty() {
                     infer_logitech_name(&low_path)
                 } else {
@@ -131,24 +140,33 @@ pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
 
             let _ = CloseHandle(handle);
 
-            // Extract stable PID identifier
-            let pid_id = extract_vid_pid(&low_path).unwrap_or_else(|| product_name.clone());
-            if devices.contains_key(&pid_id) {
-                continue;
-            }
+            let pid_id = extract_vid_pid(&low_path).unwrap_or_else(|| usb_product_name.clone());
 
-            // Query HID++ 2.0 battery with a strict non-blocking timeout (180ms)
-            if let Some((percent, charging, connected)) = query_hidpp_battery_with_timeout(&device_path) {
-                let kind = DeviceKind::from_name_and_category(&product_name, "");
+            // Query direct device (0xFF) first, and if not direct, query receiver slots 0x01..=0x06
+            let slot_results = query_hidpp_slots_with_timeout(&device_path);
+            for slot in slot_results {
+                let final_name = slot
+                    .name_override
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| usb_product_name.clone());
+                let id = if slot.dev_idx == 0xFF {
+                    format!("hidpp:{}", pid_id)
+                } else {
+                    format!("hidpp:{}:slot{}", pid_id, slot.dev_idx)
+                };
+                if devices.contains_key(&id) {
+                    continue;
+                }
+                let kind = DeviceKind::from_name_and_category(&final_name, "");
                 devices.insert(
-                    pid_id.clone(),
+                    id.clone(),
                     WirelessDevice {
-                        id: format!("hidpp:{}", pid_id),
-                        name: product_name,
+                        id,
+                        name: final_name,
                         kind,
-                        battery_percent: percent,
-                        is_charging: charging,
-                        is_connected: connected,
+                        battery_percent: slot.percent,
+                        is_charging: slot.charging,
+                        is_connected: slot.connected,
                         source: "Logitech HID++ 2.0",
                     },
                 );
@@ -164,7 +182,7 @@ pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
 fn infer_logitech_name(low_path: &str) -> String {
     if low_path.contains("pid_0aba") {
         "PRO X Wireless Gaming Headset".to_string()
-    } else if low_path.contains("pid_0afe") || low_path.contains("pid_0b05") {
+    } else if low_path.contains("pid_0af7") || low_path.contains("pid_0b05") {
         "PRO X 2 Lightspeed Headset".to_string()
     } else if low_path.contains("pid_0ab5") || low_path.contains("pid_0afe") {
         "Logitech G733 Wireless Headset".to_string()
@@ -176,9 +194,10 @@ fn infer_logitech_name(low_path: &str) -> String {
 fn extract_vid_pid(low_path: &str) -> Option<String> {
     let vid_pos = low_path.find("vid_")?;
     let sub = &low_path[vid_pos..];
-    let end = sub.find('#').or_else(|| sub.find('&').and_then(|first| {
-        sub[first + 1..].find('&').map(|second| first + 1 + second)
-    }))?;
+    let end = sub.find('#').or_else(|| {
+        sub.find('&')
+            .and_then(|first| sub[first + 1..].find('&').map(|second| first + 1 + second))
+    })?;
     Some(sub[..end].to_string())
 }
 
@@ -228,20 +247,45 @@ unsafe fn get_interface_path(
     Some(String::from_utf16_lossy(&slice[..len]))
 }
 
-fn query_hidpp_battery_with_timeout(device_path: &str) -> Option<(u8, bool, bool)> {
+fn query_hidpp_slots_with_timeout(device_path: &str) -> Vec<HidppSlotResult> {
+    // 1. Check direct device index 0xFF first (PRO X Wireless, G733, wired/direct mice)
+    if let Some(direct) = query_single_slot_timeout(device_path, 0xFF, 220) {
+        return vec![direct];
+    }
+
+    // 2. Otherwise probe Unifying / Bolt / Lightspeed receiver slots 0x01..=0x06
+    let mut results = Vec::new();
+    for slot in 1u8..=6u8 {
+        if let Some(res) = query_single_slot_timeout(device_path, slot, 140) {
+            results.push(res);
+        }
+    }
+    results
+}
+
+fn query_single_slot_timeout(
+    device_path: &str,
+    dev_idx: u8,
+    timeout_ms: u64,
+) -> Option<HidppSlotResult> {
     let path_owned = device_path.to_string();
     let (tx, rx) = mpsc::channel();
 
     thread::spawn(move || {
-        let res = unsafe { query_hidpp_battery_blocking(&path_owned) };
+        let res = unsafe { query_single_slot_blocking(&path_owned, dev_idx) };
         let _ = tx.send(res);
     });
 
-    rx.recv_timeout(Duration::from_millis(220)).ok().flatten()
+    rx.recv_timeout(Duration::from_millis(timeout_ms))
+        .ok()
+        .flatten()
 }
 
-unsafe fn query_hidpp_battery_blocking(device_path: &str) -> Option<(u8, bool, bool)> {
-    let wide_path: Vec<u16> = device_path.encode_utf16().chain(std::iter::once(0)).collect();
+unsafe fn query_single_slot_blocking(device_path: &str, dev_idx: u8) -> Option<HidppSlotResult> {
+    let wide_path: Vec<u16> = device_path
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let handle = CreateFileW(
         PCWSTR(wide_path.as_ptr()),
         (GENERIC_READ | GENERIC_WRITE).0,
@@ -257,54 +301,53 @@ unsafe fn query_hidpp_battery_blocking(device_path: &str) -> Option<(u8, bool, b
         return None;
     }
 
-    // Try device index 0xFF (direct headset/receiver device) first, then 0x01 (paired wireless device on Unifying/Bolt/Lightspeed receiver)
-    let mut result = None;
-    for &dev_idx in &[0xFFu8, 0x01u8] {
-        // 1. Feature 0x1F20: ADC Measurement (Used by Logitech PRO X Wireless 0x0ABA, G733, G935)
-        if let Some(feat_idx) = hidpp_get_feature_index(handle, dev_idx, 0x1F20) {
-            if let Some(resp) = hidpp_request(handle, dev_idx, feat_idx, 0x00, &[0, 0, 0]) {
-                let mv = ((resp[4] as u16) << 8) | (resp[5] as u16);
-                let flags = resp[6];
-                if mv > 2500 {
-                    let pct = lipo_mv_to_percent(mv);
-                    let charging = (flags & 0x02) != 0 || flags == 0x03;
-                    result = Some((pct, charging, true));
-                    break;
-                } else {
-                    // Headset dongle is plugged in, headset is currently powered off / sleeping
-                    result = Some((0, false, false));
-                    break;
-                }
+    let mut battery_info: Option<(u8, bool, bool)> = None;
+
+    // 1. Feature 0x1F20: ADC Measurement (Logitech PRO X Wireless 0x0ABA, G733, G935)
+    if let Some(feat_idx) = hidpp_get_feature_index(handle, dev_idx, 0x1F20) {
+        if let Some(resp) = hidpp_request(handle, dev_idx, feat_idx, 0x00, &[0, 0, 0]) {
+            let mv = ((resp[4] as u16) << 8) | (resp[5] as u16);
+            let flags = resp[6];
+            if mv > 2500 {
+                let pct = lipo_mv_to_percent(mv);
+                let charging = (flags & 0x02) != 0 || flags == 0x03;
+                battery_info = Some((pct, charging, true));
+            } else {
+                battery_info = Some((0, false, false));
             }
         }
+    }
 
-        // 2. Feature 0x1004: Unified Battery
+    // 2. Feature 0x1004: Unified Battery (Modern Lightspeed/Bolt mice & keyboards: Superlight, MX Master 3S, etc.)
+    if battery_info.is_none() {
         if let Some(feat_idx) = hidpp_get_feature_index(handle, dev_idx, 0x1004) {
             if let Some(resp) = hidpp_request(handle, dev_idx, feat_idx, 0x01, &[0, 0, 0]) {
                 let soc = resp[4];
                 let status = resp[6];
                 if soc <= 100 && soc > 0 {
                     let charging = (1..=3).contains(&status);
-                    result = Some((soc, charging, true));
-                    break;
+                    battery_info = Some((soc, charging, true));
                 }
             }
         }
+    }
 
-        // 3. Feature 0x1000: Battery Unified Level Status
+    // 3. Feature 0x1000: Battery Unified Level Status
+    if battery_info.is_none() {
         if let Some(feat_idx) = hidpp_get_feature_index(handle, dev_idx, 0x1000) {
             if let Some(resp) = hidpp_request(handle, dev_idx, feat_idx, 0x00, &[0, 0, 0]) {
                 let level = resp[4];
                 let status = resp[6];
                 if level <= 100 && level > 0 {
                     let charging = (1..=4).contains(&status);
-                    result = Some((level, charging, true));
-                    break;
+                    battery_info = Some((level, charging, true));
                 }
             }
         }
+    }
 
-        // 4. Feature 0x1001: Battery Voltage
+    // 4. Feature 0x1001: Battery Voltage
+    if battery_info.is_none() {
         if let Some(feat_idx) = hidpp_get_feature_index(handle, dev_idx, 0x1001) {
             if let Some(resp) = hidpp_request(handle, dev_idx, feat_idx, 0x00, &[0, 0, 0]) {
                 let mv = ((resp[4] as u16) << 8) | (resp[5] as u16);
@@ -312,15 +355,56 @@ unsafe fn query_hidpp_battery_blocking(device_path: &str) -> Option<(u8, bool, b
                 if mv > 2500 {
                     let pct = lipo_mv_to_percent(mv);
                     let charging = (flags & 0x80) != 0;
-                    result = Some((pct, charging, true));
-                    break;
+                    battery_info = Some((pct, charging, true));
                 }
             }
         }
     }
 
+    // For multi-device receivers (slot 1..=6), try reading the specific paired device name via feature 0x0005
+    let name_override = if battery_info.is_some() && dev_idx != 0xFF {
+        hidpp_get_device_name(handle, dev_idx)
+    } else {
+        None
+    };
+
     let _ = CloseHandle(handle);
-    result
+
+    battery_info.map(|(percent, charging, connected)| HidppSlotResult {
+        dev_idx,
+        name_override,
+        percent,
+        charging,
+        connected,
+    })
+}
+
+unsafe fn hidpp_get_device_name(handle: HANDLE, dev_idx: u8) -> Option<String> {
+    let feat_idx = hidpp_get_feature_index(handle, dev_idx, 0x0005)?;
+    let len_resp = hidpp_request(handle, dev_idx, feat_idx, 0x00, &[0, 0, 0])?;
+    let total_len = (len_resp[4] as usize).min(48);
+    if total_len == 0 {
+        return None;
+    }
+
+    let mut name_bytes = Vec::with_capacity(total_len);
+    let mut offset = 0usize;
+    while offset < total_len {
+        let chunk = hidpp_request(handle, dev_idx, feat_idx, 0x01, &[offset as u8, 0, 0])?;
+        let take = (total_len - offset).min(16);
+        name_bytes.extend_from_slice(&chunk[4..4 + take]);
+        offset += take;
+    }
+
+    let s = String::from_utf8_lossy(&name_bytes)
+        .trim_matches('\0')
+        .trim()
+        .to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 unsafe fn hidpp_get_feature_index(handle: HANDLE, dev_idx: u8, feature_id: u16) -> Option<u8> {
@@ -357,14 +441,12 @@ unsafe fn hidpp_request(
         return None;
     }
 
-    // Read up to 4 incoming reports in case notifications arrive first
     for _ in 0..4 {
         let mut in_buf = [0u8; 20];
         let mut read = 0u32;
         if ReadFile(handle, Some(&mut in_buf), Some(&mut read), None).is_err() || read < 7 {
             return None;
         }
-        // Check for HID++ 2.0 error response (0x8F) or HID++ 1.0 error (0xFF) regardless of echoed dev_idx
         if in_buf[0] == 0x11 && (in_buf[2] == 0x8F || in_buf[2] == 0xFF) {
             return None;
         }

@@ -1,6 +1,6 @@
 [package]
 name = "bluepill"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Nicolas"]
 description = "BluePill — Ultra-lightweight Windows HUD overlay for Bluetooth & Wireless device batteries (<5MB RAM, 0% CPU)"
@@ -25,6 +25,7 @@ features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Storage_FileSystem",
     "Win32_Security",
+    "Win32_Networking_WinHttp",
     "Devices_Bluetooth",
     "Devices_Bluetooth_GenericAttributeProfile",
     "Devices_Enumeration",

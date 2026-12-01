@@ -301,9 +301,9 @@ pub fn draw_device_icon(canvas: &mut Canvas, kind: DeviceKind, cx: f32, cy: f32,
     }
 }
 
-/// High-contrast 5x7 pixel font for digits '0'-'9', '%', '-', '+'
+/// High-contrast 5x7 pixel font for uppercase A-Z, digits 0-9, and HUD punctuation
 fn glyph_5x7(ch: char) -> [u8; 7] {
-    match ch {
+    match ch.to_ascii_uppercase() {
         '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
         '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
         '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
@@ -314,24 +314,105 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
         '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
         '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
         '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
         '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        ':' => [0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000],
+        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        '•' => [0b00000, 0b00000, 0b01110, 0b01110, 0b01110, 0b00000, 0b00000],
         _ => [0; 7],
     }
 }
 
 pub fn draw_text_small(canvas: &mut Canvas, text: &str, mut x: f32, y: f32, color: Rgba) {
+    draw_text_scaled(canvas, text, x, y, 1.35, 8.2, color);
+    let _ = &mut x;
+}
+
+pub fn draw_text_scaled(
+    canvas: &mut Canvas,
+    text: &str,
+    mut x: f32,
+    y: f32,
+    step: f32,
+    advance: f32,
+    color: Rgba,
+) {
+    let dot_r = step * 0.54;
     for ch in text.chars() {
+        if ch == ' ' {
+            x += advance * 0.65;
+            continue;
+        }
         let rows = glyph_5x7(ch);
         for (ry, &bits) in rows.iter().enumerate() {
             for rx in 0..5 {
                 if (bits & (1 << (4 - rx))) != 0 {
-                    canvas.fill_circle(x + rx as f32 * 1.35, y + ry as f32 * 1.35, 0.72, color);
+                    canvas.fill_circle(x + rx as f32 * step, y + ry as f32 * step, dot_r, color);
                 }
             }
         }
-        x += 8.2;
+        x += advance;
     }
+}
+
+/// Draws a crisp little vector lightning bolt centered at (cx, cy) for charging devices
+pub fn draw_lightning_bolt(canvas: &mut Canvas, cx: f32, cy: f32, scale: f32, color: Rgba) {
+    let t = 1.35 * scale;
+    // Upper diagonal to center-left, horizontal jog, lower diagonal to bottom
+    canvas.stroke_segment(
+        cx + 0.8 * scale,
+        cy - 4.0 * scale,
+        cx - 1.8 * scale,
+        cy + 0.3 * scale,
+        t,
+        color,
+    );
+    canvas.stroke_segment(
+        cx - 1.8 * scale,
+        cy + 0.3 * scale,
+        cx + 1.6 * scale,
+        cy - 0.1 * scale,
+        t,
+        color,
+    );
+    canvas.stroke_segment(
+        cx + 1.6 * scale,
+        cy - 0.1 * scale,
+        cx - 0.9 * scale,
+        cy + 4.1 * scale,
+        t,
+        color,
+    );
 }
 
 pub fn battery_color(percent: u8, is_connected: bool) -> Rgba {
@@ -376,16 +457,153 @@ fn draw_grip_dots(canvas: &mut Canvas, cx: f32, cy: f32, color: Rgba) {
     }
 }
 
+/// Returns the hovered device index and its vertical center Y (in local canvas coords) if cursor is over a device slot
+pub fn hit_test_device_slot(
+    local_x: i32,
+    local_y: i32,
+    device_count: usize,
+    show_percentage: bool,
+) -> Option<(usize, i32)> {
+    if device_count == 0 {
+        return None;
+    }
+    let (pill_w, slot_h, pad_y): (f32, f32, f32) = if show_percentage {
+        (42.0, 44.0, 5.0)
+    } else {
+        (36.0, 30.0, 3.0)
+    };
+    let ox = 4.0;
+    let oy = 4.0;
+    let pill_h = pad_y * 2.0 + (device_count as f32) * slot_h;
+
+    let lx = local_x as f32;
+    let ly = local_y as f32;
+    if lx < ox || lx > ox + pill_w || ly < oy || ly > oy + pill_h {
+        return None;
+    }
+
+    let rel_y = (ly - (oy + pad_y)).max(0.0);
+    let idx = ((rel_y / slot_h) as usize).min(device_count - 1);
+    let slot_cy = (oy + pad_y + (idx as f32 + 0.5) * slot_h).round() as i32;
+    Some((idx, slot_cy))
+}
+
+/// Renders a sleek, floating dark-glass hover tooltip for a single device:
+/// `[colored dot] DEVICE NAME  59% [lightning if charging]`
+pub fn render_device_tooltip(dev: &WirelessDevice) -> Canvas {
+    // Trim long device names cleanly to max 22 chars so tooltip stays sleek
+    let short_name: String = dev
+        .name
+        .chars()
+        .take(22)
+        .collect::<String>()
+        .trim()
+        .to_string();
+
+    let status_part = if !dev.is_connected && dev.battery_percent == 0 {
+        "OFF".to_string()
+    } else if !dev.is_connected {
+        format!("{}% (OFF)", dev.battery_percent)
+    } else {
+        format!("{}%", dev.battery_percent)
+    };
+
+    let step = 1.25f32;
+    let advance = 7.4f32;
+
+    let measure = |s: &str| -> f32 {
+        s.chars()
+            .map(|c| if c == ' ' { advance * 0.65 } else { advance })
+            .sum()
+    };
+
+    let name_w = measure(&short_name);
+    let pct_w = measure(&status_part);
+    let bolt_w = if dev.is_charging { 12.0 } else { 0.0 };
+
+    let pad_x = 10.0;
+    let dot_zone = 12.0;
+    let gap = 9.0;
+    let pill_w: f32 = pad_x + dot_zone + name_w + gap + pct_w + bolt_w + pad_x;
+    let pill_h: f32 = 26.0;
+
+    let canvas_w = (pill_w + 8.0).ceil() as i32;
+    let canvas_h = (pill_h + 8.0).ceil() as i32;
+    let mut canvas = Canvas::new(canvas_w, canvas_h);
+
+    let ox = 4.0;
+    let oy = 4.0;
+    let cy = oy + pill_h * 0.5;
+    let radius = pill_h * 0.5;
+
+    // Drop shadow + dark glass body
+    canvas.fill_rounded_rect(
+        ox,
+        oy + 1.5,
+        pill_w,
+        pill_h,
+        radius,
+        Rgba::new(0, 0, 0, 115),
+        None,
+    );
+    canvas.fill_rounded_rect(
+        ox,
+        oy,
+        pill_w,
+        pill_h,
+        radius,
+        Rgba::new(15, 19, 28, 236),
+        Some((1.0, Rgba::new(255, 255, 255, 34))),
+    );
+
+    let b_col = battery_color(dev.battery_percent, dev.is_connected);
+
+    // Status dot
+    canvas.fill_circle(ox + pad_x + 3.0, cy, 3.2, b_col);
+
+    // Device Name
+    let text_y = cy - 3.8;
+    let name_x = ox + pad_x + dot_zone;
+    draw_text_scaled(
+        &mut canvas,
+        &short_name,
+        name_x,
+        text_y,
+        step,
+        advance,
+        Rgba::new(226, 232, 240, 245),
+    );
+
+    // Battery Percentage in battery color
+    let pct_x = name_x + name_w + gap;
+    draw_text_scaled(&mut canvas, &status_part, pct_x, text_y, step, advance, b_col);
+
+    // Charging lightning bolt inside tooltip
+    if dev.is_charging {
+        draw_lightning_bolt(
+            &mut canvas,
+            pct_x + pct_w + 5.0,
+            cy,
+            0.95,
+            Rgba::new(56, 189, 248, 255),
+        );
+    }
+
+    canvas
+}
+
 /// Renders the vertical BluePill HUD overlay into a Premultiplied ARGB Canvas.
 /// - When 1 device is shown without percentage text: renders a PERFECT CIRCLE (`36x36`) with minimal padding!
 /// - When not hovered: background is ultra-subtle/translucent so only the rings & icons stand out.
 /// - When hovered: reveals a tactile "Grab Grip + Settings Gear" capsule handle underneath.
+/// - `anim_phase` (0.0..1.0): drives the smooth charging shimmer/pulse animation when any device is charging.
 pub fn render_pill_overlay(
     devices: &[WirelessDevice],
     show_percentage: bool,
     is_overlay_hovered: bool,
     is_btn_hovered: bool,
     is_dragging: bool,
+    anim_phase: f32,
 ) -> Canvas {
     let count = devices.len().max(1);
 
@@ -492,19 +710,47 @@ pub fn render_pill_overlay(
             // Colored battery progress ring around the icon
             if dev.battery_percent > 0 {
                 let sweep = ((dev.battery_percent.min(100) as f32) / 100.0) * 359.9;
-                canvas.stroke_arc(cx, ring_cy, ring_r, 2.3, 0.0, sweep, b_col);
+                if dev.is_charging {
+                    // Smooth breathing brightness pulse while charging
+                    let pulse = 0.72 + 0.28 * (anim_phase * std::f32::consts::TAU).sin();
+                    let ring_col = b_col.with_alpha(pulse);
+                    canvas.stroke_arc(cx, ring_cy, ring_r, 2.35, 0.0, sweep, ring_col);
+
+                    // Animated electric shimmer arc gliding smoothly along the ring
+                    let shimmer_start = (anim_phase * 360.0) % 360.0;
+                    let shimmer_end = (shimmer_start + 55.0) % 360.0;
+                    canvas.stroke_arc(
+                        cx,
+                        ring_cy,
+                        ring_r,
+                        2.5,
+                        shimmer_start,
+                        shimmer_end,
+                        Rgba::new(56, 189, 248, 210),
+                    );
+                } else {
+                    canvas.stroke_arc(cx, ring_cy, ring_r, 2.3, 0.0, sweep, b_col);
+                }
             }
 
             // Device vector pictogram centered inside the battery ring
             draw_device_icon(&mut canvas, dev.kind, cx, ring_cy, icon_col);
 
-            // Small charging indicator dot on top-right of the ring
+            // Animated vector lightning bolt badge on top-right of the ring when charging
             if dev.is_charging {
+                let bolt_pulse = 0.75 + 0.25 * (anim_phase * std::f32::consts::TAU).cos();
                 canvas.fill_circle(
-                    cx + 9.0,
-                    ring_cy - 9.0,
-                    2.6,
-                    Rgba::new(56, 189, 248, 255),
+                    cx + 9.2,
+                    ring_cy - 9.2,
+                    4.8,
+                    Rgba::new(15, 23, 42, 235),
+                );
+                draw_lightning_bolt(
+                    &mut canvas,
+                    cx + 9.2,
+                    ring_cy - 9.2,
+                    0.85,
+                    Rgba::new(56, 189, 248, (255.0 * bolt_pulse) as u8),
                 );
             }
 

@@ -12,7 +12,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT,
+};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
@@ -23,25 +26,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
     UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST, IDC_HAND, IDC_SIZEALL,
     MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
     ULW_ALPHA, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 use crate::bt::{scan_all_devices, WirelessDevice};
 use crate::config::{is_autostart_enabled, set_autostart, AppConfig, DisplayMode, OverlayPosition};
 use crate::tray::{
     enumerate_monitors, get_current_cursor_point, init_tray_icon, remove_tray_icon,
-    show_tray_context_menu_at, update_tray_tooltip, MonitorDesc, IDM_AUTOSTART, IDM_CLOSE_MENU,
-    IDM_DEVICE_BASE, IDM_EXIT, IDM_LOCK_CLICKTHROUGH, IDM_MODE_ALWAYS, IDM_MODE_FULLSCREEN,
-    IDM_MODE_LOWBAT, IDM_MONITOR_BASE, IDM_POS_BOTTOMLEFT, IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT,
-    IDM_POS_TOPRIGHT, IDM_REFRESH, IDM_SHOW_DISCONNECTED, IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE,
-    WM_TRAYICON,
+    show_tray_context_menu_at, update_tray_tooltip, MonitorDesc, IDM_AUTOSTART, IDM_CHECK_UPDATES,
+    IDM_CLOSE_MENU, IDM_DEVICE_BASE, IDM_EXIT, IDM_LOCK_CLICKTHROUGH, IDM_MODE_ALWAYS,
+    IDM_MODE_FULLSCREEN, IDM_MODE_LOWBAT, IDM_MONITOR_BASE, IDM_POS_BOTTOMLEFT,
+    IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT, IDM_POS_TOPRIGHT, IDM_REFRESH, IDM_SHOW_DISCONNECTED,
+    IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE, WM_TRAYICON,
 };
 
 const TIMER_BATTERY_POLL: usize = 1;
 const TIMER_DEVICE_CHANGE_DEBOUNCE: usize = 2;
 const TIMER_HOVER_POLL: usize = 3;
+const TIMER_CHARGE_ANIM: usize = 4;
 
+const HOTKEY_TOGGLE_OVERLAY: i32 = 1;
 const HTCLIENT: isize = 1;
 
 #[derive(Clone, Copy, Default)]
@@ -56,13 +62,18 @@ struct DragSession {
 
 struct AppState {
     hwnd: HWND,
+    hwnd_tooltip: HWND,
     config: AppConfig,
     all_devices: Vec<WirelessDevice>,
     monitors: Vec<MonitorDesc>,
     is_overlay_hovered: bool,
     is_btn_hovered: bool,
+    hovered_device_idx: Option<usize>,
+    hovered_slot_cy: i32,
     menu_open: bool,
     drag: DragSession,
+    anim_phase: f32,
+    charge_anim_active: bool,
     win_x: i32,
     win_y: i32,
     win_w: i32,
@@ -91,8 +102,17 @@ pub fn run_overlay_app() {
         };
         RegisterClassW(&wc);
 
+        // Minimal class for the click-through floating device tooltip
+        let tip_class: Vec<u16> = "BluePillTooltipClass\0".encode_utf16().collect();
+        let tip_wc = WNDCLASSW {
+            lpfnWndProc: Some(tooltip_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: PCWSTR(tip_class.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&tip_wc);
+
         let config = AppConfig::load();
-        // Start 100% click-through by default! WS_EX_TRANSPARENT is only disabled when cursor hovers the small Settings/Grab button
         let ex_style =
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
 
@@ -113,6 +133,31 @@ pub fn run_overlay_app() {
         )
         .expect("Failed to create BluePill overlay window");
 
+        let tip_title: Vec<u16> = "BluePillTip\0".encode_utf16().collect();
+        let hwnd_tooltip = CreateWindowExW(
+            ex_style,
+            PCWSTR(tip_class.as_ptr()),
+            PCWSTR(tip_title.as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            120,
+            34,
+            HWND::default(),
+            None,
+            hinstance,
+            None,
+        )
+        .unwrap_or_default();
+
+        // Register global shortcut Ctrl+Alt+B to toggle visibility from anywhere (even in games)
+        let _ = RegisterHotKey(
+            hwnd,
+            HOTKEY_TOGGLE_OVERLAY,
+            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+            b'B' as u32,
+        );
+
         let devices = scan_all_devices();
         let monitors = enumerate_monitors();
         init_tray_icon(hwnd, &devices);
@@ -120,13 +165,18 @@ pub fn run_overlay_app() {
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(AppState {
                 hwnd,
+                hwnd_tooltip,
                 config,
                 all_devices: devices,
                 monitors,
                 is_overlay_hovered: false,
                 is_btn_hovered: false,
+                hovered_device_idx: None,
+                hovered_slot_cy: 0,
                 menu_open: false,
                 drag: DragSession::default(),
+                anim_phase: 0.0,
+                charge_anim_active: false,
                 win_x: 100,
                 win_y: 40,
                 win_w: 46,
@@ -136,7 +186,7 @@ pub fn run_overlay_app() {
 
         refresh_and_redraw(false);
 
-        // Event-driven battery check every 30 seconds + lightweight cursor hover check (60ms)
+        // Event-driven battery check every 30s + lightweight cursor hover check (60ms)
         let _ = SetTimer(hwnd, TIMER_BATTERY_POLL, 30_000, None);
         let _ = SetTimer(hwnd, TIMER_HOVER_POLL, 60, None);
 
@@ -146,6 +196,15 @@ pub fn run_overlay_app() {
             DispatchMessageW(&msg);
         }
     }
+}
+
+unsafe extern "system" fn tooltip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
 fn is_fullscreen_busy() -> bool {
@@ -210,7 +269,6 @@ fn point_in_any_monitor(monitors: &[MonitorDesc], px: i32, py: i32) -> bool {
     })
 }
 
-/// Finds the monitor that contains (px, py) or is closest to (px, py)
 fn find_closest_monitor_index(monitors: &[MonitorDesc], px: i32, py: i32) -> usize {
     if monitors.is_empty() {
         return 0;
@@ -243,8 +301,6 @@ fn find_closest_monitor_index(monitors: &[MonitorDesc], px: i32, py: i32) -> usi
     best_idx
 }
 
-/// Prevents the overlay from going half off-screen where there is no adjacent monitor,
-/// while still allowing smooth dragging across adjacent multi-monitor edges!
 fn clamp_to_monitors(
     mut x: i32,
     mut y: i32,
@@ -261,7 +317,6 @@ fn clamp_to_monitors(
     let mon_idx = find_closest_monitor_index(monitors, cx, cy);
     let r = monitors[mon_idx].work_rect;
 
-    // Only clamp an edge if that edge's midpoint is NOT inside another connected monitor
     if x < r.left && !point_in_any_monitor(monitors, x, cy) {
         x = r.left;
     }
@@ -317,17 +372,115 @@ fn set_window_transparent_flag(hwnd: HWND, transparent: bool) {
     }
 }
 
-/// Snapshot of state required to render the window without holding RefCell borrow across Win32 calls
+unsafe fn push_canvas_to_layered_window(hwnd: HWND, canvas: &renderer::Canvas, wx: i32, wy: i32) {
+    let hdc_screen = windows::Win32::Graphics::Gdi::GetDC(HWND::default());
+    let hdc_mem = CreateCompatibleDC(hdc_screen);
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: canvas.width,
+            biHeight: -canvas.height, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+    if let Ok(hbitmap) = CreateDIBSection(hdc_mem, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) {
+        if !bits_ptr.is_null() {
+            std::ptr::copy_nonoverlapping(
+                canvas.pixels.as_ptr(),
+                bits_ptr as *mut u32,
+                canvas.pixels.len(),
+            );
+            let old_bmp = SelectObject(hdc_mem, hbitmap);
+
+            let pt_dst = POINT { x: wx, y: wy };
+            let size = SIZE {
+                cx: canvas.width,
+                cy: canvas.height,
+            };
+            let pt_src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                hdc_screen,
+                Some(&pt_dst),
+                Some(&size),
+                hdc_mem,
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+
+            SelectObject(hdc_mem, old_bmp);
+        }
+        let _ = DeleteObject(hbitmap);
+    }
+
+    let _ = DeleteDC(hdc_mem);
+    windows::Win32::Graphics::Gdi::ReleaseDC(HWND::default(), hdc_screen);
+
+    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        wx,
+        wy,
+        canvas.width,
+        canvas.height,
+        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+    );
+}
+
 struct RenderJob {
     hwnd: HWND,
+    hwnd_tooltip: HWND,
     should_hide: bool,
     visible_devices: Vec<WirelessDevice>,
     show_percentage: bool,
     is_overlay_hovered: bool,
     is_btn_hovered: bool,
     is_dragging: bool,
+    anim_phase: f32,
     wx: i32,
     wy: i32,
+}
+
+fn sync_charging_animation_timer(hwnd: HWND, want_active: bool) {
+    let changed = STATE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let state = borrow.as_mut()?;
+        if state.charge_anim_active != want_active {
+            state.charge_anim_active = want_active;
+            Some(want_active)
+        } else {
+            None
+        }
+    });
+
+    if let Some(start) = changed {
+        unsafe {
+            if start {
+                let _ = SetTimer(hwnd, TIMER_CHARGE_ANIM, 110, None);
+            } else {
+                let _ = KillTimer(hwnd, TIMER_CHARGE_ANIM);
+            }
+        }
+    }
 }
 
 fn refresh_and_redraw(rescan: bool) {
@@ -356,12 +509,14 @@ fn refresh_and_redraw(rescan: bool) {
 
         Some(RenderJob {
             hwnd: state.hwnd,
+            hwnd_tooltip: state.hwnd_tooltip,
             should_hide,
             visible_devices,
             show_percentage: state.config.show_percentage,
             is_overlay_hovered: state.is_overlay_hovered,
             is_btn_hovered: state.is_btn_hovered,
             is_dragging: state.drag.active_press,
+            anim_phase: state.anim_phase,
             wx: 0,
             wy: 0,
         })
@@ -381,9 +536,16 @@ fn refresh_and_redraw(rescan: bool) {
         });
     }
 
+    // Only run the charging animation timer when at least one visible device is actively charging (0% CPU at idle)
+    let any_charging = !job.should_hide && job.visible_devices.iter().any(|d| d.is_charging);
+    sync_charging_animation_timer(job.hwnd, any_charging);
+
     unsafe {
         if job.should_hide {
             let _ = ShowWindow(job.hwnd, SW_HIDE);
+            if !job.hwnd_tooltip.is_invalid() {
+                let _ = ShowWindow(job.hwnd_tooltip, SW_HIDE);
+            }
             return;
         }
 
@@ -393,9 +555,9 @@ fn refresh_and_redraw(rescan: bool) {
             job.is_overlay_hovered,
             job.is_btn_hovered,
             job.is_dragging,
+            job.anim_phase,
         );
 
-        // Compute clamped position and update cached dimensions in state
         STATE.with(|cell| {
             if let Ok(mut borrow) = cell.try_borrow_mut() {
                 if let Some(state) = borrow.as_mut() {
@@ -410,92 +572,76 @@ fn refresh_and_redraw(rescan: bool) {
             }
         });
 
-        let hdc_screen = windows::Win32::Graphics::Gdi::GetDC(HWND::default());
-        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        push_canvas_to_layered_window(job.hwnd, &canvas, job.wx, job.wy);
+    }
+}
 
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: canvas.width,
-                biHeight: -canvas.height, // top-down DIB
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
+fn update_tooltip_window() {
+    let tip_job = STATE.with(|cell| {
+        let Ok(borrow) = cell.try_borrow() else {
+            return None;
         };
-
-        let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
-        if let Ok(hbitmap) = CreateDIBSection(
-            hdc_mem,
-            &bmi,
-            DIB_RGB_COLORS,
-            &mut bits_ptr,
-            None,
-            0,
-        ) {
-            if !bits_ptr.is_null() {
-                std::ptr::copy_nonoverlapping(
-                    canvas.pixels.as_ptr(),
-                    bits_ptr as *mut u32,
-                    canvas.pixels.len(),
-                );
-                let old_bmp = SelectObject(hdc_mem, hbitmap);
-
-                let pt_dst = POINT {
-                    x: job.wx,
-                    y: job.wy,
-                };
-                let size = SIZE {
-                    cx: canvas.width,
-                    cy: canvas.height,
-                };
-                let pt_src = POINT { x: 0, y: 0 };
-                let blend = BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 255,
-                    AlphaFormat: AC_SRC_ALPHA as u8,
-                };
-
-                let _ = UpdateLayeredWindow(
-                    job.hwnd,
-                    hdc_screen,
-                    Some(&pt_dst),
-                    Some(&size),
-                    hdc_mem,
-                    Some(&pt_src),
-                    COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                );
-
-                SelectObject(hdc_mem, old_bmp);
-            }
-            let _ = DeleteObject(hbitmap);
+        let state = borrow.as_ref()?;
+        if state.hwnd_tooltip.is_invalid() {
+            return None;
         }
 
-        let _ = DeleteDC(hdc_mem);
-        windows::Win32::Graphics::Gdi::ReleaseDC(HWND::default(), hdc_screen);
+        if !state.config.visible || state.menu_open || state.drag.active_press {
+            return Some((state.hwnd_tooltip, None));
+        }
 
-        let _ = ShowWindow(job.hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            job.hwnd,
-            HWND_TOPMOST,
-            job.wx,
-            job.wy,
-            canvas.width,
-            canvas.height,
-            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
-        );
+        let Some(idx) = state.hovered_device_idx else {
+            return Some((state.hwnd_tooltip, None));
+        };
+
+        let visible = get_filtered_devices(state);
+        let Some(dev) = visible.get(idx).cloned() else {
+            return Some((state.hwnd_tooltip, None));
+        };
+
+        let work = get_active_monitor_work_area(state);
+        let mon_mid_x = (work.left + work.right) / 2;
+        let pill_center_x = state.win_x + state.win_w / 2;
+        let place_left = pill_center_x > mon_mid_x;
+
+        Some((
+            state.hwnd_tooltip,
+            Some((
+                dev,
+                state.win_x,
+                state.win_y,
+                state.win_w,
+                state.hovered_slot_cy,
+                place_left,
+            )),
+        ))
+    });
+
+    let Some((hwnd_tip, payload)) = tip_job else {
+        return;
+    };
+
+    unsafe {
+        let Some((dev, wx, wy, ww, slot_cy, place_left)) = payload else {
+            let _ = ShowWindow(hwnd_tip, SW_HIDE);
+            return;
+        };
+
+        let tip_canvas = renderer::render_device_tooltip(&dev);
+        let gap = 4;
+        let tx = if place_left {
+            wx - tip_canvas.width - gap
+        } else {
+            wx + ww + gap
+        };
+        let ty = wy + slot_cy - tip_canvas.height / 2;
+        push_canvas_to_layered_window(hwnd_tip, &tip_canvas, tx, ty);
     }
 }
 
 /// Checks mouse cursor position every 60ms:
-/// - If cursor is inside the overlay bounding box -> reveals the small Settings/Grab button
-/// - If cursor is specifically over the small Settings/Grab button -> disables WS_EX_TRANSPARENT so only that button can be clicked or dragged
-/// - Everywhere else (including over the battery icons!) -> keeps WS_EX_TRANSPARENT enabled so clicks pass right through!
+/// - Hovering the overlay reveals the small Grab+Settings handle AND shows a floating tooltip for the hovered device
+/// - Click-through (WS_EX_TRANSPARENT) stays active everywhere EXCEPT directly over the small Grab+Settings handle!
 fn poll_hover_state() {
     let mut pt = POINT::default();
     if unsafe { GetCursorPos(&mut pt).is_err() } {
@@ -503,6 +649,7 @@ fn poll_hover_state() {
     }
 
     let mut need_redraw = false;
+    let mut need_tooltip_update = false;
     let mut toggle_transparent: Option<(HWND, bool)> = None;
 
     STATE.with(|cell| {
@@ -517,6 +664,35 @@ fn poll_hover_state() {
             return;
         }
 
+        let in_overlay = pt.x >= state.win_x
+            && pt.x < state.win_x + state.win_w
+            && pt.y >= state.win_y
+            && pt.y < state.win_y + state.win_h;
+
+        let local_x = pt.x - state.win_x;
+        let local_y = pt.y - state.win_y;
+
+        // Detect which device slot is hovered for the floating tooltip (works even in lock_clickthrough mode!)
+        let visible_count = get_filtered_devices(state).len();
+        let new_hovered_dev = if in_overlay {
+            renderer::hit_test_device_slot(
+                local_x,
+                local_y,
+                visible_count,
+                state.config.show_percentage,
+            )
+        } else {
+            None
+        };
+        let new_dev_idx = new_hovered_dev.map(|(i, _)| i);
+        let new_slot_cy = new_hovered_dev.map(|(_, cy)| cy).unwrap_or(0);
+
+        if state.hovered_device_idx != new_dev_idx || state.hovered_slot_cy != new_slot_cy {
+            state.hovered_device_idx = new_dev_idx;
+            state.hovered_slot_cy = new_slot_cy;
+            need_tooltip_update = true;
+        }
+
         if state.config.lock_clickthrough {
             if state.is_overlay_hovered || state.is_btn_hovered {
                 state.is_overlay_hovered = false;
@@ -527,15 +703,8 @@ fn poll_hover_state() {
             return;
         }
 
-        let in_overlay = pt.x >= state.win_x
-            && pt.x < state.win_x + state.win_w
-            && pt.y >= state.win_y
-            && pt.y < state.win_y + state.win_h;
-
         let (bx0, by0, bx1, by1) =
             renderer::get_settings_button_local_rect(state.win_w, state.win_h);
-        let local_x = pt.x - state.win_x;
-        let local_y = pt.y - state.win_y;
         let in_btn = in_overlay
             && local_x >= bx0
             && local_x <= bx1
@@ -548,7 +717,6 @@ fn poll_hover_state() {
             need_redraw = true;
         }
 
-        // Click-through (transparent = true) everywhere EXCEPT when cursor is directly on the small Settings/Grab button!
         toggle_transparent = Some((state.hwnd, !in_btn));
     });
 
@@ -558,6 +726,10 @@ fn poll_hover_state() {
 
     if need_redraw {
         refresh_and_redraw(false);
+    }
+
+    if need_tooltip_update {
+        update_tooltip_window();
     }
 }
 
@@ -574,6 +746,7 @@ fn open_popup_menu(hwnd: HWND) {
             return false;
         }
         state.menu_open = true;
+        state.hovered_device_idx = None;
         state.monitors = enumerate_monitors();
         true
     });
@@ -582,9 +755,9 @@ fn open_popup_menu(hwnd: HWND) {
         return;
     }
 
+    update_tooltip_window();
     let anchor_pt = get_current_cursor_point();
 
-    // Persistent settings loop: stays open at `anchor_pt` as long as user toggles settings!
     loop {
         let snapshot = STATE.with(|cell| {
             let Ok(borrow) = cell.try_borrow() else {
@@ -610,8 +783,12 @@ fn open_popup_menu(hwnd: HWND) {
             anchor_pt,
         );
 
-        // Close if user clicked outside (0), pressed Esc, or clicked "Fermer les paramètres"
         if cmd == 0 || cmd == IDM_CLOSE_MENU {
+            break;
+        }
+
+        if cmd == IDM_CHECK_UPDATES {
+            crate::updater::check_for_updates_async();
             break;
         }
 
@@ -754,9 +931,24 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_HOTKEY => {
+            if wparam.0 as i32 == HOTKEY_TOGGLE_OVERLAY {
+                handle_tray_command(IDM_TOGGLE_VISIBLE);
+            }
+            LRESULT(0)
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_HOVER_POLL {
                 poll_hover_state();
+            } else if wparam.0 == TIMER_CHARGE_ANIM {
+                STATE.with(|cell| {
+                    if let Ok(mut borrow) = cell.try_borrow_mut() {
+                        if let Some(state) = borrow.as_mut() {
+                            state.anim_phase = (state.anim_phase + 0.045) % 1.0;
+                        }
+                    }
+                });
+                refresh_and_redraw(false);
             } else if wparam.0 == TIMER_BATTERY_POLL || wparam.0 == TIMER_DEVICE_CHANGE_DEBOUNCE {
                 if wparam.0 == TIMER_DEVICE_CHANGE_DEBOUNCE {
                     let _ = KillTimer(hwnd, TIMER_DEVICE_CHANGE_DEBOUNCE);
@@ -771,8 +963,6 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_NCHITTEST => LRESULT(HTCLIENT),
         WM_LBUTTONDOWN => {
-            // Left button pressed on the small Settings/Grab button:
-            // Start tracking to distinguish a simple click (opens settings) from a drag (moves overlay)
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt).is_ok() {
                 STATE.with(|cell| {
@@ -783,6 +973,7 @@ unsafe extern "system" fn wnd_proc(
                                 state.win_x = rect.left;
                                 state.win_y = rect.top;
                             }
+                            state.hovered_device_idx = None;
                             state.drag = DragSession {
                                 active_press: true,
                                 has_dragged: false,
@@ -794,6 +985,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
+                update_tooltip_window();
                 SetCapture(hwnd);
                 if let Ok(hcur) = LoadCursorW(None, IDC_SIZEALL) {
                     let _ = SetCursor(hcur);
@@ -903,6 +1095,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_OVERLAY);
             remove_tray_icon(hwnd);
             PostQuitMessage(0);
             LRESULT(0)

@@ -1,4 +1,5 @@
 pub mod ble;
+pub mod hid_brands;
 pub mod hidpp;
 pub mod pnp;
 
@@ -62,14 +63,26 @@ impl DeviceKind {
             || low_name.contains("wf-1000")
             || low_name.contains("bose")
             || low_name.contains("arctis")
+            || low_name.contains("nova")
+            || low_name.contains("void")
+            || low_name.contains("hs70")
+            || low_name.contains("hs80")
+            || low_name.contains("virtuoso")
             || low_name.contains("g733")
             || low_name.contains("g435")
             || low_name.contains("g535")
+            || low_name.contains("g935")
             || low_name.contains("cloud")
+            || low_name.contains("hyperx")
             || low_name.contains("kraken")
             || low_name.contains("blackshark")
+            || low_name.contains("barracuda")
             || low_name.contains("jbl")
             || low_name.contains("sennheiser")
+            || low_name.contains("steelseries")
+            || low_name.contains("corsair")
+            || low_name.contains("pulse 3d")
+            || low_name.contains("inzone")
         {
             return DeviceKind::Headset;
         }
@@ -85,6 +98,8 @@ impl DeviceKind {
             || low_name.contains("deathadder")
             || low_name.contains("viper")
             || low_name.contains("basilisk")
+            || low_name.contains("orochi")
+            || low_name.contains("naga")
             || low_name.contains("aerox")
             || low_name.contains("rival")
         {
@@ -97,6 +112,9 @@ impl DeviceKind {
             || low_name.contains("mx keys")
             || low_name.contains("g915")
             || low_name.contains("g715")
+            || low_name.contains("blackwidow")
+            || low_name.contains("huntsman")
+            || low_name.contains("apex")
         {
             return DeviceKind::Keyboard;
         }
@@ -127,12 +145,22 @@ pub fn scan_all_devices() -> Vec<WirelessDevice> {
         map.insert(dev.id.clone(), dev);
     }
 
-    // 2. Logitech HID++ 2.0 & 2.4GHz Wireless USB Dongles
+    // 2. Logitech HID++ 2.0 & 2.4GHz Wireless USB Dongles (Direct + Multi-slot Unifying/Bolt)
     for dev in hidpp::scan_hidpp_devices() {
         map.insert(dev.id.clone(), dev);
     }
 
-    // 3. WinRT BLE GATT Battery Service fallback for BLE devices missing PnP battery
+    // 3. Multi-Brand Wireless HID (SteelSeries, Corsair, HyperX, Razer, Sony DualSense/DualShock 4)
+    for dev in hid_brands::scan_brand_hid_devices() {
+        let already_found_by_name = map
+            .values()
+            .any(|existing| existing.name.eq_ignore_ascii_case(&dev.name));
+        if !already_found_by_name {
+            map.insert(dev.id.clone(), dev);
+        }
+    }
+
+    // 4. WinRT BLE GATT Battery Service fallback for BLE devices missing PnP battery
     for dev in ble::scan_ble_gatt_devices() {
         let already_found_by_name = map
             .values()

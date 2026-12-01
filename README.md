@@ -13,12 +13,21 @@
 
 ### 🇫🇷 En Français
 - **Zéro RAM & Zéro CPU** : Écrit en **Rust pur** avec l'API Win32 (`UpdateLayeredWindow`) et un moteur de rendu vectoriel SDF (Signed Distance Field) intégré — **aucune WebView, aucun Electron, ni Direct2D/GDI+ lourd**. Consomme **~2 Mo de RAM** et **0% de CPU** au repos.
-- **Compatibilité Multi-Marques Hybride (Bluetooth + Dongles 2.4 GHz)** :
-  1. **Windows PnP Bluetooth (`DEVPKEY_Bluetooth_Battery`)** : Casques Bluetooth (Sony, Bose, JBL, Sennheiser, AirPods), manettes (Xbox, PlayStation), souris, claviers et smartphones.
-  2. **Logitech HID++ 2.0 (Dongles USB Lightspeed / Unifying 2.4 GHz)** : Lecture directe de la batterie sur les casques et souris sans-fil à dongle comme le **Logitech G PRO X Wireless**, **G733**, **G Pro X Superlight**, **G502**, **G305**, **MX Master**, sans même avoir besoin de lancer G HUB.
-  3. **WinRT BLE GATT (`0x180F` / `0x2A19`)** : Fallback universel pour les claviers et souris Bluetooth Low Energy.
-- **Menu d'activation / désactivation par appareil** : Clic droit sur l'icône **BluePill** dans la barre des tâches (System Tray) pour **cocher ou décocher individuellement chaque périphérique** (idéal pour afficher ou masquer ton téléphone iPhone/Android, une manette éteinte, etc.).
-- **Click-Through Intelligent** : L'overlay laisse passer 100% des clics (`WS_EX_TRANSPARENT`) pour ne jamais gêner en jeu ou en bureautique, et n'apparaît pas dans `Alt+Tab`. Tu peux déverrouiller sa position depuis le menu Tray pour le glisser-déposer où tu veux à la souris.
+- **Compatibilité Multi-Marques Hybride (Bluetooth + Dongles 2.4 GHz + Manettes)** :
+  1. **Windows PnP Bluetooth (`DEVPKEY_Bluetooth_Battery`) & WinRT BLE GATT (`0x180F`)** : Casques/écouteurs Bluetooth (Sony WH/WF, Bose, JBL, Sennheiser, AirPods, Beats), souris/claviers BLE (Keychron, Logitech MX BT, Apple Magic), manettes Xbox & smartphones.
+  2. **Logitech HID++ 2.0 (Lightspeed / Unifying / Bolt)** : Casques (**PRO X Wireless**, G733, G535, G935) et récepteurs multi-appareils (slots `1..6` : **G Pro X Superlight**, G502, G305, G915, MX Master, MX Keys) sans G HUB.
+  3. **SteelSeries Wireless (2.4 GHz HID)** : Arctis 1, 7, 7 2019, 7+, 7P, 7X, Pro, Nova 5 / 5X, Nova 7 / 7X / 7P (Gen 1 & Gen 2).
+  4. **Corsair Wireless (2.4 GHz HID)** : Void, Void Pro, Void Elite, HS70 / HS70 Pro.
+  5. **HyperX Wireless (2.4 GHz HID)** : Cloud Alpha Wireless, Cloud Flight.
+  6. **Razer Wireless (2.4 GHz HID)** : Souris & claviers sans-fil Razer (Viper, DeathAdder, Basilisk, Orochi, Naga, BlackWidow).
+  7. **Sony PlayStation (USB & Bluetooth HID)** : Manettes **PS5 DualSense / DualSense Edge** et **PS4 DualShock 4**.
+- **Design Minimaliste, Tooltip & Animation de Charge** :
+  - Pilule verticale ultra-compacte sans bordure (forme un **cercle parfait** avec 1 seul appareil sans `%`), fond quasi-invisible hors survol.
+  - **Tooltip flottant au survol** : Passe ta souris sur n'importe quel icône pour voir son nom exact et son `%` de batterie (même en mode compact sans texte).
+  - **Animation de charge** : Éclair vectoriel (`⚡`) et anneau lumineux animé uniquement lorsqu'un appareil est en charge (`0% CPU` au repos).
+  - **Poignée `⠿ ⚙️` au survol uniquement** : Toute la pilule reste 100% *click-through* ; seule la petite poignée en bas capte la souris (**clic = ouvre les paramètres persistants**, **glisser = déplace l'overlay**, avec blocage intelligent aux bords d'écran).
+  - **Raccourci clavier global `Ctrl+Alt+B`** : Affiche ou masque l'overlay instantanément depuis n'importe où (même en jeu).
+  - **Vérificateur de mises à jour intégré** : Bouton `🌐 Vérifier les mises à jour` dans le menu pour rester sur la dernière release GitHub.
 
 ---
 
