@@ -110,6 +110,7 @@ pub fn scan_pnp_bluetooth_devices() -> Vec<WirelessDevice> {
                 battery_percent: battery,
                 is_charging: false,
                 is_connected,
+                details: None,
                 source: "PnP Bluetooth",
             };
 

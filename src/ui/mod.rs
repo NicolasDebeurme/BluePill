@@ -1,6 +1,9 @@
 pub mod renderer;
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::thread;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -13,22 +16,23 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT,
+    RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongW,
-    GetWindowRect, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer,
-    SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HWND_TOPMOST, IDC_HAND, IDC_SIZEALL,
-    MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    ULW_ALPHA, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
-    WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    GetWindowRect, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW,
+    GWL_EXSTYLE, HWND_TOPMOST, IDC_HAND, IDC_SIZEALL, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
+    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::bt::{scan_all_devices, WirelessDevice};
@@ -37,7 +41,7 @@ use crate::tray::{
     enumerate_monitors, get_current_cursor_point, init_tray_icon, remove_tray_icon,
     show_tray_context_menu_at, update_tray_tooltip, MonitorDesc, IDM_AUTOSTART, IDM_CHECK_UPDATES,
     IDM_CLOSE_MENU, IDM_DEVICE_BASE, IDM_EXIT, IDM_LOCK_CLICKTHROUGH, IDM_MODE_ALWAYS,
-    IDM_MODE_FULLSCREEN, IDM_MODE_LOWBAT, IDM_MONITOR_BASE, IDM_POS_BOTTOMLEFT,
+    IDM_MODE_FULLSCREEN, IDM_MODE_LOWBAT, IDM_MONITOR_BASE, IDM_OPACITY_SLIDER, IDM_POS_BOTTOMLEFT,
     IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT, IDM_POS_TOPRIGHT, IDM_REFRESH, IDM_SHOW_DISCONNECTED,
     IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE, WM_TRAYICON,
 };
@@ -49,6 +53,11 @@ const TIMER_CHARGE_ANIM: usize = 4;
 
 const HOTKEY_TOGGLE_OVERLAY: i32 = 1;
 const HTCLIENT: isize = 1;
+const WM_APP_SCAN_DONE: u32 = WM_APP + 1;
+
+static SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static SCAN_PENDING: AtomicBool = AtomicBool::new(false);
+static SCAN_RESULT: Mutex<Option<(Vec<WirelessDevice>, Vec<MonitorDesc>)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Default)]
 struct DragSession {
@@ -63,6 +72,7 @@ struct DragSession {
 struct AppState {
     hwnd: HWND,
     hwnd_tooltip: HWND,
+    hwnd_slider: HWND,
     config: AppConfig,
     all_devices: Vec<WirelessDevice>,
     monitors: Vec<MonitorDesc>,
@@ -71,6 +81,11 @@ struct AppState {
     hovered_device_idx: Option<usize>,
     hovered_slot_cy: i32,
     menu_open: bool,
+    slider_open: bool,
+    slider_dragging: bool,
+    slider_x: i32,
+    slider_y: i32,
+    slider_scale: f32,
     drag: DragSession,
     anim_phase: f32,
     charge_anim_active: bool,
@@ -150,6 +165,34 @@ pub fn run_overlay_app() {
         )
         .unwrap_or_default();
 
+        // Interactive dark-glass floating opacity slider popup (hidden until requested from menu)
+        let slider_class: Vec<u16> = "BluePillSliderClass\0".encode_utf16().collect();
+        let slider_wc = WNDCLASSW {
+            lpfnWndProc: Some(slider_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: hcursor,
+            lpszClassName: PCWSTR(slider_class.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&slider_wc);
+
+        let slider_title: Vec<u16> = "BluePillOpacity\0".encode_utf16().collect();
+        let hwnd_slider = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(slider_class.as_ptr()),
+            PCWSTR(slider_title.as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            renderer::SLIDER_CANVAS_W,
+            renderer::SLIDER_CANVAS_H,
+            HWND::default(),
+            None,
+            hinstance,
+            None,
+        )
+        .unwrap_or_default();
+
         // Register global shortcut Ctrl+Alt+B to toggle visibility from anywhere (even in games)
         let _ = RegisterHotKey(
             hwnd,
@@ -158,22 +201,27 @@ pub fn run_overlay_app() {
             b'B' as u32,
         );
 
-        let devices = scan_all_devices();
         let monitors = enumerate_monitors();
-        init_tray_icon(hwnd, &devices);
+        init_tray_icon(hwnd, &[]);
 
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(AppState {
                 hwnd,
                 hwnd_tooltip,
+                hwnd_slider,
                 config,
-                all_devices: devices,
+                all_devices: Vec::new(),
                 monitors,
                 is_overlay_hovered: false,
                 is_btn_hovered: false,
                 hovered_device_idx: None,
                 hovered_slot_cy: 0,
                 menu_open: false,
+                slider_open: false,
+                slider_dragging: false,
+                slider_x: 0,
+                slider_y: 0,
+                slider_scale: 1.0,
                 drag: DragSession::default(),
                 anim_phase: 0.0,
                 charge_anim_active: false,
@@ -184,7 +232,8 @@ pub fn run_overlay_app() {
             });
         });
 
-        refresh_and_redraw(false);
+        // Kick off initial device scan on a worker thread so the UI loop starts immediately
+        start_background_scan(hwnd);
 
         // Event-driven battery check every 30s + lightweight cursor hover check (60ms)
         let _ = SetTimer(hwnd, TIMER_BATTERY_POLL, 30_000, None);
@@ -205,6 +254,259 @@ unsafe extern "system" fn tooltip_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// Live opacity preview applied to the slider panel itself (with a faint floor so you can still
+/// find and drag the slider back up if you slide all the way down to 0.00).
+fn slider_preview_alpha(opacity: f32) -> u8 {
+    ((opacity.clamp(0.0, 1.0) * 255.0).round() as u8).max(36)
+}
+
+fn open_opacity_slider(anchor: POINT) {
+    let job = STATE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let state = borrow.as_mut()?;
+        if state.hwnd_slider.is_invalid() {
+            return None;
+        }
+        // Pick the monitor containing the click point so the popup always stays on screen & crisp
+        let (work, scale) = state
+            .monitors
+            .iter()
+            .find(|m| {
+                anchor.x >= m.full_rect.left
+                    && anchor.x < m.full_rect.right
+                    && anchor.y >= m.full_rect.top
+                    && anchor.y < m.full_rect.bottom
+            })
+            .map(|m| (m.work_rect, m.scale))
+            .unwrap_or_else(|| (get_active_monitor_work_area(state), get_active_monitor_scale(state)));
+
+        let phys_w = ((renderer::SLIDER_CANVAS_W as f32) * scale).round() as i32;
+        let phys_h = ((renderer::SLIDER_CANVAS_H as f32) * scale).round() as i32;
+        let pad = (8.0 * scale).round() as i32;
+
+        let min_x = work.left + pad;
+        let max_x = (work.right - phys_w - pad).max(min_x);
+        let min_y = work.top + pad;
+        let max_y = (work.bottom - phys_h - pad).max(min_y);
+
+        let sx = (anchor.x - phys_w / 2).clamp(min_x, max_x);
+        let sy = (anchor.y - phys_h - (10.0 * scale).round() as i32).clamp(min_y, max_y);
+
+        state.slider_open = true;
+        state.slider_dragging = false;
+        state.slider_x = sx;
+        state.slider_y = sy;
+        state.slider_scale = scale;
+        Some((state.hwnd_slider, state.config.opacity, sx, sy, scale))
+    });
+
+    if let Some((hwnd_slider, opacity, sx, sy, scale)) = job {
+        let canvas = renderer::render_opacity_slider(opacity, false, scale);
+        unsafe {
+            push_canvas_to_layered_window(
+                hwnd_slider,
+                &canvas,
+                sx,
+                sy,
+                slider_preview_alpha(opacity),
+            );
+            let _ = ShowWindow(hwnd_slider, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd_slider);
+            let _ = SetFocus(hwnd_slider);
+        }
+    }
+}
+
+fn redraw_opacity_slider() {
+    let job = STATE.with(|cell| {
+        let Ok(borrow) = cell.try_borrow() else {
+            return None;
+        };
+        let state = borrow.as_ref()?;
+        if !state.slider_open || state.hwnd_slider.is_invalid() {
+            return None;
+        }
+        Some((
+            state.hwnd_slider,
+            state.config.opacity,
+            state.slider_dragging,
+            state.slider_x,
+            state.slider_y,
+            state.slider_scale,
+        ))
+    });
+
+    if let Some((hwnd_slider, opacity, dragging, sx, sy, scale)) = job {
+        let canvas = renderer::render_opacity_slider(opacity, dragging, scale);
+        unsafe {
+            push_canvas_to_layered_window(
+                hwnd_slider,
+                &canvas,
+                sx,
+                sy,
+                slider_preview_alpha(opacity),
+            );
+        }
+    }
+}
+
+fn close_opacity_slider() {
+    let hwnd_opt = STATE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let state = borrow.as_mut()?;
+        if !state.slider_open {
+            return None;
+        }
+        state.slider_open = false;
+        state.slider_dragging = false;
+        state.config.save();
+        Some(state.hwnd_slider)
+    });
+
+    if let Some(hwnd_slider) = hwnd_opt {
+        unsafe {
+            let _ = ReleaseCapture();
+            let _ = ShowWindow(hwnd_slider, SW_HIDE);
+        }
+    }
+}
+
+fn set_opacity_value(new_opacity: f32, save: bool) {
+    let clamped = (new_opacity.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+    let changed = STATE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let Some(state) = borrow.as_mut() else {
+            return false;
+        };
+        let diff = (state.config.opacity - clamped).abs() >= 0.004;
+        state.config.opacity = clamped;
+        if save {
+            state.config.save();
+        }
+        diff
+    });
+
+    if changed {
+        redraw_opacity_slider();
+        refresh_and_redraw(false);
+    }
+}
+
+unsafe extern "system" fn slider_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => {
+            let local_x = (lparam.0 & 0xFFFF) as i16 as i32;
+            SetCapture(hwnd);
+            let scale = STATE.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut b| {
+                        let s = b.as_mut()?;
+                        s.slider_dragging = true;
+                        Some(s.slider_scale)
+                    })
+                    .unwrap_or(1.0)
+            });
+            set_opacity_value(renderer::slider_x_to_opacity(local_x, scale), false);
+            redraw_opacity_slider();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let drag_scale = STATE.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| {
+                        let s = b.as_ref()?;
+                        if s.slider_dragging {
+                            Some(s.slider_scale)
+                        } else {
+                            None
+                        }
+                    })
+            });
+            if let Some(scale) = drag_scale {
+                let local_x = (lparam.0 & 0xFFFF) as i16 as i32;
+                set_opacity_value(renderer::slider_x_to_opacity(local_x, scale), false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            let was_dragging = STATE.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return false;
+                };
+                let Some(state) = borrow.as_mut() else {
+                    return false;
+                };
+                let prev = state.slider_dragging;
+                state.slider_dragging = false;
+                if prev {
+                    state.config.save();
+                }
+                prev
+            });
+            if msg == WM_LBUTTONUP {
+                let _ = ReleaseCapture();
+            }
+            if was_dragging {
+                redraw_opacity_slider();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as f32;
+            let step = if delta > 0.0 { 0.05 } else { -0.05 };
+            let cur = STATE.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| b.as_ref().map(|s| s.config.opacity))
+                    .unwrap_or(0.78)
+            });
+            set_opacity_value(cur + step, true);
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 {
+                close_opacity_slider();
+            } else if vk == VK_LEFT.0 || vk == VK_DOWN.0 || vk == VK_RIGHT.0 || vk == VK_UP.0 {
+                let delta = if vk == VK_RIGHT.0 || vk == VK_UP.0 {
+                    0.02
+                } else {
+                    -0.02
+                };
+                let cur = STATE.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|b| b.as_ref().map(|s| s.config.opacity))
+                        .unwrap_or(0.78)
+                });
+                set_opacity_value(cur + delta, true);
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            // Auto-dismiss when clicking anywhere outside the slider popup
+            if (wparam.0 & 0xFFFF) == 0 {
+                close_opacity_slider();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 fn is_fullscreen_busy() -> bool {
@@ -235,6 +537,14 @@ fn get_filtered_devices(state: &AppState) -> Vec<WirelessDevice> {
         })
         .cloned()
         .collect()
+}
+
+fn get_active_monitor_scale(state: &AppState) -> f32 {
+    if !state.monitors.is_empty() {
+        let idx = state.config.monitor_index.min(state.monitors.len() - 1);
+        return state.monitors[idx].scale;
+    }
+    1.0
 }
 
 fn get_active_monitor_work_area(state: &AppState) -> RECT {
@@ -336,8 +646,9 @@ fn clamp_to_monitors(
 
 fn compute_window_position(state: &AppState, width: i32, height: i32) -> (i32, i32) {
     let work_area = get_active_monitor_work_area(state);
-    let margin_x = 14;
-    let margin_y = 14;
+    let scale = get_active_monitor_scale(state);
+    let margin_x = (14.0 * scale).round() as i32;
+    let margin_y = (14.0 * scale).round() as i32;
 
     let (raw_x, raw_y) = match state.config.position {
         OverlayPosition::TopRight => (work_area.right - width - margin_x, work_area.top + margin_y),
@@ -372,7 +683,13 @@ fn set_window_transparent_flag(hwnd: HWND, transparent: bool) {
     }
 }
 
-unsafe fn push_canvas_to_layered_window(hwnd: HWND, canvas: &renderer::Canvas, wx: i32, wy: i32) {
+unsafe fn push_canvas_to_layered_window(
+    hwnd: HWND,
+    canvas: &renderer::Canvas,
+    wx: i32,
+    wy: i32,
+    alpha: u8,
+) {
     let hdc_screen = windows::Win32::Graphics::Gdi::GetDC(HWND::default());
     let hdc_mem = CreateCompatibleDC(hdc_screen);
 
@@ -408,7 +725,7 @@ unsafe fn push_canvas_to_layered_window(hwnd: HWND, canvas: &renderer::Canvas, w
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
 
@@ -454,6 +771,8 @@ struct RenderJob {
     is_btn_hovered: bool,
     is_dragging: bool,
     anim_phase: f32,
+    opacity: f32,
+    scale: f32,
     wx: i32,
     wy: i32,
 }
@@ -483,23 +802,69 @@ fn sync_charging_animation_timer(hwnd: HWND, want_active: bool) {
     }
 }
 
+fn start_background_scan(hwnd: HWND) {
+    if SCAN_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        // Remember that another scan was requested (e.g. USB hot-plug during periodic poll)
+        SCAN_PENDING.store(true, Ordering::SeqCst);
+        return;
+    }
+
+    let hwnd_raw = hwnd.0 as isize;
+    thread::spawn(move || {
+        let devs = scan_all_devices();
+        let mons = enumerate_monitors();
+        if let Ok(mut slot) = SCAN_RESULT.lock() {
+            *slot = Some((devs, mons));
+        }
+        SCAN_IN_FLIGHT.store(false, Ordering::SeqCst);
+        unsafe {
+            let _ = PostMessageW(
+                HWND(hwnd_raw as *mut core::ffi::c_void),
+                WM_APP_SCAN_DONE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    });
+}
+
+fn apply_background_scan(hwnd: HWND) {
+    let incoming = SCAN_RESULT.lock().ok().and_then(|mut s| s.take());
+    if let Some((devs, mons)) = incoming {
+        STATE.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                if let Some(state) = borrow.as_mut() {
+                    state.all_devices = devs;
+                    state.monitors = mons;
+                    update_tray_tooltip(state.hwnd, &state.all_devices);
+                }
+            }
+        });
+        refresh_and_redraw(false);
+    }
+
+    if SCAN_PENDING.swap(false, Ordering::SeqCst) {
+        start_background_scan(hwnd);
+    }
+}
+
 fn refresh_and_redraw(rescan: bool) {
-    let new_scan = if rescan {
-        Some((scan_all_devices(), enumerate_monitors()))
-    } else {
-        None
-    };
+    if rescan {
+        let hwnd_opt = STATE.with(|cell| cell.try_borrow().ok().and_then(|b| b.as_ref().map(|s| s.hwnd)));
+        if let Some(hwnd) = hwnd_opt {
+            start_background_scan(hwnd);
+        }
+        return;
+    }
 
     let job_opt: Option<RenderJob> = STATE.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
             return None;
         };
         let state = borrow.as_mut()?;
-
-        if let Some((devs, mons)) = new_scan {
-            state.all_devices = devs;
-            state.monitors = mons;
-        }
 
         let visible_devices = get_filtered_devices(state);
         let should_hide = !state.config.visible
@@ -517,6 +882,8 @@ fn refresh_and_redraw(rescan: bool) {
             is_btn_hovered: state.is_btn_hovered,
             is_dragging: state.drag.active_press,
             anim_phase: state.anim_phase,
+            opacity: state.config.opacity,
+            scale: get_active_monitor_scale(state),
             wx: 0,
             wy: 0,
         })
@@ -525,16 +892,6 @@ fn refresh_and_redraw(rescan: bool) {
     let Some(mut job) = job_opt else {
         return;
     };
-
-    if rescan {
-        STATE.with(|cell| {
-            if let Ok(borrow) = cell.try_borrow() {
-                if let Some(state) = borrow.as_ref() {
-                    update_tray_tooltip(state.hwnd, &state.all_devices);
-                }
-            }
-        });
-    }
 
     // Only run the charging animation timer when at least one visible device is actively charging (0% CPU at idle)
     let any_charging = !job.should_hide && job.visible_devices.iter().any(|d| d.is_charging);
@@ -556,6 +913,7 @@ fn refresh_and_redraw(rescan: bool) {
             job.is_btn_hovered,
             job.is_dragging,
             job.anim_phase,
+            job.scale,
         );
 
         STATE.with(|cell| {
@@ -572,7 +930,8 @@ fn refresh_and_redraw(rescan: bool) {
             }
         });
 
-        push_canvas_to_layered_window(job.hwnd, &canvas, job.wx, job.wy);
+        let alpha = (job.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        push_canvas_to_layered_window(job.hwnd, &canvas, job.wx, job.wy, alpha);
     }
 }
 
@@ -604,6 +963,8 @@ fn update_tooltip_window() {
         let pill_center_x = state.win_x + state.win_w / 2;
         let place_left = pill_center_x > mon_mid_x;
 
+        let scale = get_active_monitor_scale(state);
+
         Some((
             state.hwnd_tooltip,
             Some((
@@ -613,6 +974,8 @@ fn update_tooltip_window() {
                 state.win_w,
                 state.hovered_slot_cy,
                 place_left,
+                work,
+                scale,
             )),
         ))
     });
@@ -622,20 +985,22 @@ fn update_tooltip_window() {
     };
 
     unsafe {
-        let Some((dev, wx, wy, ww, slot_cy, place_left)) = payload else {
+        let Some((dev, wx, wy, ww, slot_cy, place_left, work, scale)) = payload else {
             let _ = ShowWindow(hwnd_tip, SW_HIDE);
             return;
         };
 
-        let tip_canvas = renderer::render_device_tooltip(&dev);
-        let gap = 4;
+        let tip_canvas = renderer::render_device_tooltip(&dev, scale);
+        let gap = (4.0 * scale).round() as i32;
         let tx = if place_left {
             wx - tip_canvas.width - gap
         } else {
             wx + ww + gap
         };
-        let ty = wy + slot_cy - tip_canvas.height / 2;
-        push_canvas_to_layered_window(hwnd_tip, &tip_canvas, tx, ty);
+        let min_ty = work.top;
+        let max_ty = (work.bottom - tip_canvas.height).max(min_ty);
+        let ty = (wy + slot_cy - tip_canvas.height / 2).clamp(min_ty, max_ty);
+        push_canvas_to_layered_window(hwnd_tip, &tip_canvas, tx, ty, 255);
     }
 }
 
@@ -673,6 +1038,7 @@ fn poll_hover_state() {
         let local_y = pt.y - state.win_y;
 
         // Detect which device slot is hovered for the floating tooltip (works even in lock_clickthrough mode!)
+        let scale = get_active_monitor_scale(state);
         let visible_count = get_filtered_devices(state).len();
         let new_hovered_dev = if in_overlay {
             renderer::hit_test_device_slot(
@@ -680,6 +1046,7 @@ fn poll_hover_state() {
                 local_y,
                 visible_count,
                 state.config.show_percentage,
+                scale,
             )
         } else {
             None
@@ -704,7 +1071,7 @@ fn poll_hover_state() {
         }
 
         let (bx0, by0, bx1, by1) =
-            renderer::get_settings_button_local_rect(state.win_w, state.win_h);
+            renderer::get_settings_button_local_rect(state.win_w, state.win_h, scale);
         let in_btn = in_overlay
             && local_x >= bx0
             && local_x <= bx1
@@ -755,8 +1122,11 @@ fn open_popup_menu(hwnd: HWND) {
         return;
     }
 
+    close_opacity_slider();
     update_tooltip_window();
     let anchor_pt = get_current_cursor_point();
+
+    let mut open_slider_after = false;
 
     loop {
         let snapshot = STATE.with(|cell| {
@@ -787,6 +1157,11 @@ fn open_popup_menu(hwnd: HWND) {
             break;
         }
 
+        if cmd == IDM_OPACITY_SLIDER {
+            open_slider_after = true;
+            break;
+        }
+
         if cmd == IDM_CHECK_UPDATES {
             crate::updater::check_for_updates_async();
             break;
@@ -806,6 +1181,10 @@ fn open_popup_menu(hwnd: HWND) {
             }
         }
     });
+
+    if open_slider_after {
+        open_opacity_slider(anchor_pt);
+    }
 
     poll_hover_state();
 }
@@ -931,6 +1310,10 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_APP_SCAN_DONE => {
+            apply_background_scan(hwnd);
+            LRESULT(0)
+        }
         WM_HOTKEY => {
             if wparam.0 as i32 == HOTKEY_TOGGLE_OVERLAY {
                 handle_tray_command(IDM_TOGGLE_VISIBLE);
@@ -985,6 +1368,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
+                close_opacity_slider();
                 update_tooltip_window();
                 SetCapture(hwnd);
                 if let Ok(hcur) = LoadCursorW(None, IDC_SIZEALL) {
@@ -996,6 +1380,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSEMOVE => {
             let mut move_target: Option<(i32, i32, i32, i32)> = None;
+            let mut scale_changed = false;
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt).is_ok() {
                 STATE.with(|cell| {
@@ -1008,6 +1393,7 @@ unsafe extern "system" fn wnd_proc(
                                     state.drag.has_dragged = true;
                                 }
                                 if state.drag.has_dragged {
+                                    let old_scale = get_active_monitor_scale(state);
                                     let raw_x = state.drag.start_win_x + dx;
                                     let raw_y = state.drag.start_win_y + dy;
                                     let (cx, cy, mon_idx) = clamp_to_monitors(
@@ -1023,7 +1409,12 @@ unsafe extern "system" fn wnd_proc(
                                     state.config.custom_x = cx;
                                     state.config.custom_y = cy;
                                     state.config.monitor_index = mon_idx;
-                                    move_target = Some((cx, cy, state.win_w, state.win_h));
+                                    let new_scale = get_active_monitor_scale(state);
+                                    if (new_scale - old_scale).abs() > 0.01 {
+                                        scale_changed = true;
+                                    } else {
+                                        move_target = Some((cx, cy, state.win_w, state.win_h));
+                                    }
                                 }
                             }
                         }
@@ -1031,7 +1422,9 @@ unsafe extern "system" fn wnd_proc(
                 });
             }
 
-            if let Some((cx, cy, w, h)) = move_target {
+            if scale_changed {
+                refresh_and_redraw(false);
+            } else if let Some((cx, cy, w, h)) = move_target {
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,

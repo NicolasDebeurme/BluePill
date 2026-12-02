@@ -1,142 +1,116 @@
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
-use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
-    SetupDiGetDeviceInterfaceDetailW, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO,
-    SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA,
-};
-use windows::Win32::Devices::HumanInterfaceDevice::{
-    HidD_FreePreparsedData, HidD_GetFeature, HidD_GetHidGuid, HidD_GetPreparsedData,
-    HidD_GetProductString, HidD_SetFeature, HidP_GetCaps, HIDP_CAPS, HIDP_STATUS_SUCCESS,
-    PHIDP_PREPARSED_DATA,
-};
+use windows::Win32::Devices::HumanInterfaceDevice::{HidD_GetFeature, HidD_SetFeature, HIDP_CAPS};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
 };
 
+use super::hidio::{enumerate_hid_interfaces, interface_number, HidDevice};
 use super::{DeviceKind, WirelessDevice};
+
+const SUPPORTED_VIDS: &[u16] = &[0x1038, 0x1B1C, 0x03F0, 0x0951, 0x1532, 0x054C];
+
+type BrandReading = (u8, bool, bool, DeviceKind, &'static str);
 
 /// Scans multi-brand 2.4 GHz USB dongles and wired/BT HID controllers:
 /// - SteelSeries Wireless Headsets (Arctis 1/7/7+/7P/7X/9/Pro/Nova 5/Nova 7)
+/// - SteelSeries Wireless Mice (Aerox 3/5/9 Wireless, Prime Wireless) — 2.4 GHz dongle & USB-C cable
 /// - Corsair Wireless Headsets (Void / Void Pro / Void Elite / HS70 / HS70 Pro)
 /// - HyperX Wireless Headsets (Cloud Alpha Wireless / Cloud II Wireless / Cloud Flight)
 /// - Razer Wireless Mice & Keyboards (Viper / DeathAdder / Basilisk / Orochi / Naga / BlackWidow)
 /// - Sony PlayStation Controllers (DualSense / DualSense Edge / DualShock 4)
 pub fn scan_brand_hid_devices() -> Vec<WirelessDevice> {
-    let mut devices: HashMap<String, WirelessDevice> = HashMap::new();
-
-    unsafe {
-        let hid_guid = HidD_GetHidGuid();
-        let Ok(hdevinfo) = SetupDiGetClassDevsW(
-            Some(&hid_guid),
-            None,
-            None,
-            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-        ) else {
-            return Vec::new();
-        };
-
-        if hdevinfo.is_invalid() {
-            return Vec::new();
-        }
-
-        let mut index = 0u32;
-        loop {
-            let mut iface_data = SP_DEVICE_INTERFACE_DATA {
-                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-                ..Default::default()
-            };
-
-            if SetupDiEnumDeviceInterfaces(hdevinfo, None, &hid_guid, index, &mut iface_data)
-                .is_err()
-            {
-                break;
-            }
-            index += 1;
-
-            let Some(path) = get_interface_path(hdevinfo, &iface_data) else {
-                continue;
-            };
-            let low = path.to_lowercase();
-            let Some((vid, pid)) = parse_vid_pid(&low) else {
-                continue;
-            };
-
-            // Quick filter for supported vendor IDs
-            let supported_vid = matches!(vid, 0x1038 | 0x1B1C | 0x03F0 | 0x0951 | 0x1532 | 0x054C);
-            if !supported_vid {
-                continue;
-            }
-
-            let key = format!("hid:{:04x}:{:04x}", vid, pid);
-            if devices.contains_key(&key) {
-                continue;
-            }
-
-            let Some((caps, product_name)) = inspect_hid_interface(&path) else {
-                continue;
-            };
-
-            let queried: Option<(u8, bool, bool, DeviceKind, &'static str)> = match vid {
-                0x1038 => query_steelseries(&path, pid, &caps),
-                0x1B1C => query_corsair(&path, pid, &caps),
-                0x03F0 | 0x0951 => query_hyperx(&path, vid, pid, &caps),
-                0x1532 => query_razer(&path, &caps),
-                0x054C => query_sony_controller(&path, pid, &caps),
-                _ => None,
-            };
-
-            if let Some((pct, charging, connected, default_kind, source)) = queried {
-                let name = if product_name.is_empty() {
-                    fallback_brand_name(vid, pid)
-                } else {
-                    product_name
-                };
-                let detected_kind = DeviceKind::from_name_and_category(&name, "");
-                let kind = if detected_kind == DeviceKind::Generic {
-                    default_kind
-                } else {
-                    detected_kind
-                };
-
-                devices.insert(
-                    key.clone(),
-                    WirelessDevice {
-                        id: key,
-                        name,
-                        kind,
-                        battery_percent: pct.min(100),
-                        is_charging: charging,
-                        is_connected: connected,
-                        source,
-                    },
-                );
-            }
-        }
-
-        let _ = SetupDiDestroyDeviceInfoList(hdevinfo);
-    }
-
-    devices.into_values().collect()
+    scan(false).0
 }
 
-fn parse_vid_pid(low_path: &str) -> Option<(u16, u16)> {
-    let v_idx = low_path.find("vid_")?;
-    let p_idx = low_path.find("pid_")?;
-    let vid = u16::from_str_radix(low_path.get(v_idx + 4..v_idx + 8)?, 16).ok()?;
-    let pid = u16::from_str_radix(low_path.get(p_idx + 4..p_idx + 8)?, 16).ok()?;
-    Some((vid, pid))
+/// Same as [`scan_brand_hid_devices`] plus a protocol trace for `--diag`.
+pub fn scan_brand_hid_verbose() -> (Vec<WirelessDevice>, Vec<String>) {
+    scan(true)
+}
+
+fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
+    let mut devices: HashMap<String, WirelessDevice> = HashMap::new();
+    let mut log = Vec::new();
+
+    for iface in enumerate_hid_interfaces(Some(SUPPORTED_VIDS)) {
+        let (vid, pid) = (iface.vid, iface.pid);
+        if verbose {
+            log.push(format!(
+                "HID {:04X}:{:04X} mi={:?} UP=0x{:04X} U=0x{:04X} out={} in={} feat={} \"{}\"",
+                vid,
+                pid,
+                interface_number(&iface.low_path),
+                iface.caps.UsagePage,
+                iface.caps.Usage,
+                iface.caps.OutputReportByteLength,
+                iface.caps.InputReportByteLength,
+                iface.caps.FeatureReportByteLength,
+                iface.product
+            ));
+        }
+
+        let key = format!("hid:{:04x}:{:04x}", vid, pid);
+        if devices.contains_key(&key) {
+            continue;
+        }
+
+        let path = iface.path.as_str();
+        let caps = &iface.caps;
+        let queried: Option<BrandReading> = match vid {
+            0x1038 => query_steelseries(path, pid, caps).or_else(|| {
+                query_steelseries_mouse(path, &iface.low_path, pid, caps, verbose, &mut log)
+            }),
+            0x1B1C => query_corsair(path, pid, caps),
+            0x03F0 | 0x0951 => query_hyperx(path, vid, pid, caps),
+            0x1532 => query_razer(path, caps),
+            0x054C => query_sony_controller(path, pid, caps),
+            _ => None,
+        };
+
+        if let Some((pct, charging, connected, default_kind, source)) = queried {
+            let name = if iface.product.is_empty() {
+                fallback_brand_name(vid, pid)
+            } else {
+                iface.product.clone()
+            };
+            let detected_kind = DeviceKind::from_name_and_category(&name, "");
+            let kind = if detected_kind == DeviceKind::Generic {
+                default_kind
+            } else {
+                detected_kind
+            };
+
+            devices.insert(
+                key.clone(),
+                WirelessDevice {
+                    id: key,
+                    name,
+                    kind,
+                    battery_percent: pct.min(100),
+                    is_charging: charging,
+                    is_connected: connected,
+                    details: None,
+                    source,
+                },
+            );
+        }
+    }
+
+    (devices.into_values().collect(), log)
 }
 
 fn fallback_brand_name(vid: u16, pid: u16) -> String {
     match vid {
-        0x1038 => format!("SteelSeries Wireless ({:04X})", pid),
+        0x1038 => match steelseries_mouse_model(pid) {
+            Some((name, _)) => name.to_string(),
+            None => format!("SteelSeries Wireless ({:04X})", pid),
+        },
         0x1B1C => format!("Corsair Wireless Headset ({:04X})", pid),
         0x03F0 | 0x0951 => format!("HyperX Wireless Headset ({:04X})", pid),
         0x1532 => format!("Razer Wireless ({:04X})", pid),
@@ -148,52 +122,6 @@ fn fallback_brand_name(vid: u16, pid: u16) -> String {
         },
         _ => format!("Wireless Device ({:04X}:{:04X})", vid, pid),
     }
-}
-
-unsafe fn get_interface_path(
-    hdevinfo: HDEVINFO,
-    iface_data: &SP_DEVICE_INTERFACE_DATA,
-) -> Option<String> {
-    let mut req_size = 0u32;
-    let _ = SetupDiGetDeviceInterfaceDetailW(
-        hdevinfo,
-        iface_data,
-        None,
-        0,
-        Some(&mut req_size),
-        None,
-    );
-    if req_size == 0 || req_size > 2048 {
-        return None;
-    }
-
-    let mut buf = vec![0u8; req_size as usize];
-    let detail_ptr = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-    (*detail_ptr).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-
-    let mut dev_info = SP_DEVINFO_DATA {
-        cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
-        ..Default::default()
-    };
-
-    if SetupDiGetDeviceInterfaceDetailW(
-        hdevinfo,
-        iface_data,
-        Some(detail_ptr),
-        req_size,
-        None,
-        Some(&mut dev_info),
-    )
-    .is_err()
-    {
-        return None;
-    }
-
-    let path_ptr = std::ptr::addr_of!((*detail_ptr).DevicePath) as *const u16;
-    let max_u16 = ((req_size as usize) - 4) / 2;
-    let slice = std::slice::from_raw_parts(path_ptr, max_u16);
-    let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-    Some(String::from_utf16_lossy(&slice[..len]))
 }
 
 unsafe fn open_hid(path: &str, access: u32) -> Option<HANDLE> {
@@ -215,41 +143,165 @@ unsafe fn open_hid(path: &str, access: u32) -> Option<HANDLE> {
     }
 }
 
-unsafe fn inspect_hid_interface(path: &str) -> Option<(HIDP_CAPS, String)> {
-    // Open with 0 access first for lightweight metadata inspection (works even for exclusive mice/keyboards)
-    let handle = open_hid(path, 0).or_else(|| open_hid(path, GENERIC_READ.0))?;
-    let mut preparsed = PHIDP_PREPARSED_DATA::default();
-    let mut caps = HIDP_CAPS::default();
-    let got_caps = if HidD_GetPreparsedData(handle, &mut preparsed).as_bool() {
-        let ok = HidP_GetCaps(preparsed, &mut caps) == HIDP_STATUS_SUCCESS;
-        let _ = HidD_FreePreparsedData(preparsed);
-        ok
-    } else {
-        false
-    };
+// ============================================================================
+// 0. STEELSERIES WIRELESS MICE (VID 0x1038 — Aerox 3/5/9 Wireless, Prime Wireless, Rival 3 Wireless)
+//    Protocol from rivalcfg: interface 3, vendor collection.
+//    - Aerox / Prime: output report [0x92] (cable) or [0xD2] (2.4 GHz dongle, = 0x92 | 0x40).
+//      Reply: [0x00, cmd_echo, battery] where battery bit 7 = charging and
+//      level = ((battery & 0x7F) - 1) * 5 %. A level byte of 0 means the mouse is off / asleep.
+//    - Rival 3 Wireless: output report [0xAA, 0x01]. Reply: [0x00, pct, _, charging].
+// ============================================================================
+#[derive(Clone, Copy)]
+enum SteelSeriesMouseProto {
+    Aerox { wireless: bool },
+    Rival3,
+}
 
-    let mut prod_buf = [0u16; 128];
-    let name = if HidD_GetProductString(
-        handle,
-        prod_buf.as_mut_ptr() as *mut _,
-        (prod_buf.len() * 2) as u32,
-    )
-    .as_bool()
+fn steelseries_mouse_model(pid: u16) -> Option<(&'static str, SteelSeriesMouseProto)> {
+    use SteelSeriesMouseProto::{Aerox, Rival3};
+    Some(match pid {
+        0x1838 => ("SteelSeries Aerox 3 Wireless", Aerox { wireless: true }),
+        0x1878 => ("SteelSeries Aerox 3 Wireless CS2", Aerox { wireless: true }),
+        0x183A => ("SteelSeries Aerox 3 Wireless", Aerox { wireless: false }),
+        0x187A => ("SteelSeries Aerox 3 Wireless CS2", Aerox { wireless: false }),
+        0x1852 | 0x185C | 0x1860 => ("SteelSeries Aerox 5 Wireless", Aerox { wireless: true }),
+        0x1854 | 0x185E | 0x1862 => ("SteelSeries Aerox 5 Wireless", Aerox { wireless: false }),
+        0x1858 | 0x1874 => ("SteelSeries Aerox 9 Wireless", Aerox { wireless: true }),
+        0x185A | 0x1876 => ("SteelSeries Aerox 9 Wireless", Aerox { wireless: false }),
+        0x1840 | 0x1848 => ("SteelSeries Prime Wireless", Aerox { wireless: true }),
+        0x1842 | 0x184A => ("SteelSeries Prime Wireless", Aerox { wireless: false }),
+        0x1830 => ("SteelSeries Rival 3 Wireless", Rival3),
+        0x1872 => ("SteelSeries Rival 3 Wireless Gen 2", Rival3),
+        _ => return None,
+    })
+}
+
+fn query_steelseries_mouse(
+    path: &str,
+    low_path: &str,
+    pid: u16,
+    caps: &HIDP_CAPS,
+    verbose: bool,
+    log: &mut Vec<String>,
+) -> Option<BrandReading> {
+    let (_, proto) = steelseries_mouse_model(pid)?;
+    // Vendor control collection on USB interface 3 that accepts output reports
+    if interface_number(low_path) != Some(3)
+        || caps.UsagePage < 0xFF00
+        || caps.OutputReportByteLength < 3
+        || caps.InputReportByteLength < 3
     {
-        let len = prod_buf
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(prod_buf.len());
-        String::from_utf16_lossy(&prod_buf[..len]).trim().to_string()
-    } else {
-        String::new()
+        return None;
+    }
+
+    let out_len = caps.OutputReportByteLength as usize;
+    let in_len = caps.InputReportByteLength as usize;
+    let Some(dev) = HidDevice::open_rw(path) else {
+        if verbose {
+            log.push(format!(
+                "SteelSeries {:04X}: cannot open {} for read/write",
+                pid, low_path
+            ));
+        }
+        return None;
     };
 
-    let _ = CloseHandle(handle);
-    if got_caps {
-        Some((caps, name))
-    } else {
-        None
+    match proto {
+        SteelSeriesMouseProto::Aerox { wireless } => {
+            let cmd: u8 = if wireless { 0xD2 } else { 0x92 };
+            let mut out = vec![0u8; out_len];
+            out[0] = 0x00; // no report ID
+            out[1] = cmd;
+            if !dev.write(&out, 400) {
+                if verbose {
+                    log.push(format!(
+                        "SteelSeries {:04X}: write [{:02X}] failed on {}",
+                        pid, cmd, low_path
+                    ));
+                }
+                return None;
+            }
+
+            // The dongle can interleave heartbeat/RGB packets (e.g. 0x61); wait for our reply
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut buf = vec![0u8; in_len];
+            for _ in 0..16 {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let Some(n) = dev.read(&mut buf, remaining.as_millis().max(1) as u32) else {
+                    break;
+                };
+                if verbose {
+                    let hex: Vec<String> =
+                        buf[..n.min(8)].iter().map(|b| format!("{:02X}", b)).collect();
+                    log.push(format!("SteelSeries {:04X}: rx {}", pid, hex.join(" ")));
+                }
+                if n < 3 {
+                    continue;
+                }
+                let echo = buf[1];
+                let matches_cmd = echo == cmd
+                    || echo == (cmd & !0x40)
+                    || echo == (cmd & 0x7F)
+                    || echo == 0x12;
+                if !matches_cmd {
+                    continue;
+                }
+                let raw = buf[2];
+                let charging = raw & 0x80 != 0;
+                let level = raw & 0x7F;
+                if level == 0 {
+                    // Dongle present but the mouse is switched off / sleeping
+                    return Some((0, false, false, DeviceKind::Mouse, "SteelSeries HID"));
+                }
+                if level > 25 {
+                    continue;
+                }
+                let pct = ((level as u16 - 1) * 5).min(100) as u8;
+                return Some((pct, charging, true, DeviceKind::Mouse, "SteelSeries HID"));
+            }
+
+            if verbose {
+                log.push(format!(
+                    "SteelSeries {:04X}: no battery reply on {}",
+                    pid, low_path
+                ));
+            }
+            None
+        }
+        SteelSeriesMouseProto::Rival3 => {
+            if in_len < 4 {
+                return None;
+            }
+            let mut out = vec![0u8; out_len];
+            out[0] = 0x00;
+            out[1] = 0xAA;
+            out[2] = 0x01;
+            if !dev.write(&out, 400) {
+                return None;
+            }
+            let mut buf = vec![0u8; in_len];
+            let n = dev.read(&mut buf, 500)?;
+            if verbose {
+                let hex: Vec<String> =
+                    buf[..n.min(8)].iter().map(|b| format!("{:02X}", b)).collect();
+                log.push(format!("SteelSeries {:04X}: rx {}", pid, hex.join(" ")));
+            }
+            if n < 4 {
+                return None;
+            }
+            let pct = buf[1];
+            let charging = buf[3] != 0;
+            if pct == 0 {
+                Some((0, false, false, DeviceKind::Mouse, "SteelSeries HID"))
+            } else if pct <= 100 {
+                Some((pct, charging, true, DeviceKind::Mouse, "SteelSeries HID"))
+            } else {
+                None
+            }
+        }
     }
 }
 

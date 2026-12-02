@@ -127,6 +127,7 @@ fn scan_ble_inner(out: &mut Vec<WirelessDevice>) -> windows::core::Result<()> {
             battery_percent: level,
             is_charging: false,
             is_connected: true,
+            details: None,
             source: "WinRT BLE GATT",
         });
     }

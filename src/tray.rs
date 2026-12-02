@@ -3,6 +3,7 @@ use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
@@ -29,6 +30,7 @@ pub const IDM_REFRESH: usize = 1006;
 pub const IDM_EXIT: usize = 1007;
 pub const IDM_CLOSE_MENU: usize = 1008;
 pub const IDM_CHECK_UPDATES: usize = 1009;
+pub const IDM_OPACITY_SLIDER: usize = 1010;
 
 pub const IDM_POS_TOPRIGHT: usize = 1101;
 pub const IDM_POS_TOPLEFT: usize = 1102;
@@ -50,6 +52,8 @@ pub struct MonitorDesc {
     pub is_primary: bool,
     pub work_rect: RECT,
     pub full_rect: RECT,
+    /// Visual scale factor relative to a standard 1080p @ 96 DPI display
+    pub scale: f32,
 }
 
 impl MonitorDesc {
@@ -77,11 +81,27 @@ unsafe extern "system" fn monitor_enum_proc(
     };
     if GetMonitorInfoW(hmonitor, &mut mi).as_bool() {
         let is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        let dpi_scale =
+            if GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                && dpi_x >= 48
+            {
+                dpi_x as f32 / 96.0
+            } else {
+                1.0
+            };
+        let w = (mi.rcMonitor.right - mi.rcMonitor.left).abs() as f32;
+        let h = (mi.rcMonitor.bottom - mi.rcMonitor.top).abs() as f32;
+        let res_scale = w.min(h) / 1080.0;
+        let scale = dpi_scale.max(res_scale).clamp(0.85, 3.0);
+
         list.push(MonitorDesc {
             index: 0,
             is_primary,
             work_rect: mi.rcWork,
             full_rect: mi.rcMonitor,
+            scale,
         });
     }
     BOOL(1)
@@ -205,6 +225,12 @@ fn fill_tooltip(sz_tip: &mut [u16; 128], devices: &[WirelessDevice]) {
             .iter()
             .take(3)
             .map(|d| {
+                if let Some(det) = d.details {
+                    let s = det.format_summary(false);
+                    if !s.is_empty() {
+                        return format!("{}: {}", d.name, s);
+                    }
+                }
                 let st = if d.is_connected { "" } else { " (off)" };
                 format!("{}: {}%{}", d.name, d.battery_percent, st)
             })
@@ -273,13 +299,34 @@ pub fn show_tray_context_menu_at(
                 } else {
                     "Hors-ligne"
                 };
-                let item_label = format!(
-                    "{} {} — {}% ({})",
-                    kind_emoji(dev.kind),
-                    dev.name,
-                    dev.battery_percent,
-                    status_tag
-                );
+                let item_label = if let Some(det) = dev.details {
+                    let summary = det.format_summary(true);
+                    if !summary.is_empty() {
+                        format!(
+                            "{} {} — {}% ({})",
+                            kind_emoji(dev.kind),
+                            dev.name,
+                            dev.battery_percent,
+                            summary
+                        )
+                    } else {
+                        format!(
+                            "{} {} — {}% ({})",
+                            kind_emoji(dev.kind),
+                            dev.name,
+                            dev.battery_percent,
+                            status_tag
+                        )
+                    }
+                } else {
+                    format!(
+                        "{} {} — {}% ({})",
+                        kind_emoji(dev.kind),
+                        dev.name,
+                        dev.battery_percent,
+                        status_tag
+                    )
+                };
                 let wide = to_wide(&item_label);
                 let _ = AppendMenuW(
                     hmenu,
@@ -397,6 +444,17 @@ pub fn show_tray_context_menu_at(
                 PCWSTR(to_wide("👁️ Mode d'affichage").as_ptr()),
             );
         }
+
+        let opacity_lbl = format!(
+            "🎚️ Opacité de l'overlay ({:.2})…",
+            config.opacity.clamp(0.0, 1.0)
+        );
+        let _ = AppendMenuW(
+            hmenu,
+            MF_STRING,
+            IDM_OPACITY_SLIDER,
+            PCWSTR(to_wide(&opacity_lbl).as_ptr()),
+        );
 
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 

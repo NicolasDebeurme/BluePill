@@ -36,6 +36,7 @@ pub struct AppConfig {
     pub show_percentage: bool,
     pub show_disconnected: bool,
     pub lock_clickthrough: bool,
+    pub opacity: f32,
     pub disabled_devices: HashSet<String>,
 }
 
@@ -52,6 +53,7 @@ impl Default for AppConfig {
             show_percentage: false,
             show_disconnected: true,
             lock_clickthrough: false,
+            opacity: 0.78,
             disabled_devices: HashSet::new(),
         }
     }
@@ -122,6 +124,13 @@ impl AppConfig {
                 "show_percentage" => cfg.show_percentage = val == "true",
                 "show_disconnected" => cfg.show_disconnected = val != "false",
                 "lock_clickthrough" => cfg.lock_clickthrough = val == "true",
+                "opacity" => {
+                    if let Ok(op) = val.parse::<f32>() {
+                        if op.is_finite() {
+                            cfg.opacity = op.clamp(0.0, 1.0);
+                        }
+                    }
+                }
                 "disabled_devices" => {
                     cfg.disabled_devices.clear();
                     for item in val.split('|') {
@@ -165,6 +174,7 @@ impl AppConfig {
              show_percentage = {}\n\
              show_disconnected = {}\n\
              lock_clickthrough = {}\n\
+             opacity = {:.2}\n\
              disabled_devices = \"{}\"\n",
             self.visible,
             pos_str,
@@ -175,6 +185,7 @@ impl AppConfig {
             self.show_percentage,
             self.show_disconnected,
             self.lock_clickthrough,
+            self.opacity.clamp(0.0, 1.0),
             disabled_joined
         );
 

@@ -29,14 +29,25 @@ impl Rgba {
 pub struct Canvas {
     pub width: i32,
     pub height: i32,
+    pub scale: f32,
     pub pixels: Vec<u32>,
 }
 
 impl Canvas {
     pub fn new(width: i32, height: i32) -> Self {
+        Self::new_scaled(width, height, 1.0)
+    }
+
+    /// Creates a physical pixel buffer for a logical canvas scaled by `scale`, so all SDF vector
+    /// primitives stay razor-sharp at any resolution or DPI.
+    pub fn new_scaled(logical_w: i32, logical_h: i32, scale: f32) -> Self {
+        let s = scale.clamp(0.5, 4.0);
+        let width = ((logical_w as f32) * s).round().max(1.0) as i32;
+        let height = ((logical_h as f32) * s).round().max(1.0) as i32;
         Self {
             width,
             height,
+            scale: s,
             pixels: vec![0u32; (width * height) as usize],
         }
     }
@@ -68,7 +79,7 @@ impl Canvas {
         self.pixels[idx] = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
     }
 
-    /// Anti-aliased SDF rounded rectangle fill + optional 1px border
+    /// Anti-aliased SDF rounded rectangle fill + optional border
     pub fn fill_rounded_rect(
         &mut self,
         x: f32,
@@ -79,6 +90,10 @@ impl Canvas {
         fill: Rgba,
         border: Option<(f32, Rgba)>,
     ) {
+        let s = self.scale;
+        let (x, y, w, h, radius) = (x * s, y * s, w * s, h * s, radius * s);
+        let border = border.map(|(bw, col)| (bw * s, col));
+
         let min_x = (x - 2.0).floor() as i32;
         let max_x = (x + w + 2.0).ceil() as i32;
         let min_y = (y - 2.0).floor() as i32;
@@ -115,6 +130,9 @@ impl Canvas {
 
     /// Anti-aliased SDF circle fill
     pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: Rgba) {
+        let s = self.scale;
+        let (cx, cy, r) = (cx * s, cy * s, r * s);
+
         let min_x = (cx - r - 2.0).floor() as i32;
         let max_x = (cx + r + 2.0).ceil() as i32;
         let min_y = (cy - r - 2.0).floor() as i32;
@@ -144,6 +162,9 @@ impl Canvas {
         end_deg: f32,
         color: Rgba,
     ) {
+        let s = self.scale;
+        let (cx, cy, r, thickness) = (cx * s, cy * s, r * s, thickness * s);
+
         let pad = r + thickness + 2.0;
         let min_x = (cx - pad).floor() as i32;
         let max_x = (cx + pad).ceil() as i32;
@@ -187,6 +208,9 @@ impl Canvas {
         thickness: f32,
         color: Rgba,
     ) {
+        let s = self.scale;
+        let (x0, y0, x1, y1, thickness) = (x0 * s, y0 * s, x1 * s, y1 * s, thickness * s);
+
         let r = thickness * 0.5;
         let min_x = (x0.min(x1) - r - 2.0).floor() as i32;
         let max_x = (x0.max(x1) + r + 2.0).ceil() as i32;
@@ -428,12 +452,18 @@ pub fn battery_color(percent: u8, is_connected: bool) -> Rgba {
     }
 }
 
-/// Returns the local bounding box (left, top, right, bottom) of the "Grab + Settings" handle pill at the bottom
-pub fn get_settings_button_local_rect(canvas_w: i32, canvas_h: i32) -> (i32, i32, i32, i32) {
+/// Returns the local bounding box (left, top, right, bottom) in physical pixels of the
+/// "Grab + Settings" handle pill at the bottom
+pub fn get_settings_button_local_rect(
+    canvas_w: i32,
+    canvas_h: i32,
+    scale: f32,
+) -> (i32, i32, i32, i32) {
+    let s = scale.clamp(0.5, 4.0);
     let cx = canvas_w / 2;
-    let cy = canvas_h - 13;
-    let hw = 18;
-    let hh = 10;
+    let cy = canvas_h - (13.0 * s).round() as i32;
+    let hw = (18.0 * s).round() as i32;
+    let hh = (10.0 * s).round() as i32;
     (cx - hw, cy - hh, cx + hw, cy + hh)
 }
 
@@ -457,16 +487,19 @@ fn draw_grip_dots(canvas: &mut Canvas, cx: f32, cy: f32, color: Rgba) {
     }
 }
 
-/// Returns the hovered device index and its vertical center Y (in local canvas coords) if cursor is over a device slot
+/// Returns the hovered device index and its vertical center Y (in local physical canvas coords)
+/// if cursor is over a device slot
 pub fn hit_test_device_slot(
     local_x: i32,
     local_y: i32,
     device_count: usize,
     show_percentage: bool,
+    scale: f32,
 ) -> Option<(usize, i32)> {
     if device_count == 0 {
         return None;
     }
+    let s = scale.clamp(0.5, 4.0);
     let (pill_w, slot_h, pad_y): (f32, f32, f32) = if show_percentage {
         (42.0, 44.0, 5.0)
     } else {
@@ -476,21 +509,23 @@ pub fn hit_test_device_slot(
     let oy = 4.0;
     let pill_h = pad_y * 2.0 + (device_count as f32) * slot_h;
 
-    let lx = local_x as f32;
-    let ly = local_y as f32;
+    let lx = local_x as f32 / s;
+    let ly = local_y as f32 / s;
     if lx < ox || lx > ox + pill_w || ly < oy || ly > oy + pill_h {
         return None;
     }
 
     let rel_y = (ly - (oy + pad_y)).max(0.0);
     let idx = ((rel_y / slot_h) as usize).min(device_count - 1);
-    let slot_cy = (oy + pad_y + (idx as f32 + 0.5) * slot_h).round() as i32;
+    let slot_cy = ((oy + pad_y + (idx as f32 + 0.5) * slot_h) * s).round() as i32;
     Some((idx, slot_cy))
 }
 
 /// Renders a sleek, floating dark-glass hover tooltip for a single device:
-/// `[colored dot] DEVICE NAME  59% [lightning if charging]`
-pub fn render_device_tooltip(dev: &WirelessDevice) -> Canvas {
+/// - Standard devices: `[colored dot] DEVICE NAME  59% [lightning if charging]`
+/// - Earbuds with per-component telemetry (AirPods, Beats, Galaxy Buds): adds a second line
+///   with individual color-coded `G:XX%  D:XX%  B:XX%` levels and per-component charging bolts.
+pub fn render_device_tooltip(dev: &WirelessDevice, scale: f32) -> Canvas {
     // Trim long device names cleanly to max 22 chars so tooltip stays sleek
     let short_name: String = dev
         .name
@@ -510,31 +545,65 @@ pub fn render_device_tooltip(dev: &WirelessDevice) -> Canvas {
 
     let step = 1.25f32;
     let advance = 7.4f32;
-
-    let measure = |s: &str| -> f32 {
+    let measure = |s: &str, adv: f32| -> f32 {
         s.chars()
-            .map(|c| if c == ' ' { advance * 0.65 } else { advance })
+            .map(|c| if c == ' ' { adv * 0.65 } else { adv })
             .sum()
     };
 
-    let name_w = measure(&short_name);
-    let pct_w = measure(&status_part);
+    let name_w = measure(&short_name, advance);
+    let pct_w = measure(&status_part, advance);
     let bolt_w = if dev.is_charging { 12.0 } else { 0.0 };
 
     let pad_x = 10.0;
     let dot_zone = 12.0;
     let gap = 9.0;
-    let pill_w: f32 = pad_x + dot_zone + name_w + gap + pct_w + bolt_w + pad_x;
-    let pill_h: f32 = 26.0;
+    let top_row_w = dot_zone + name_w + gap + pct_w + bolt_w;
+
+    // Collect optional G / D / B earbud breakdown
+    let mut sub_items: Vec<(&'static str, u8, bool)> = Vec::new();
+    if let Some(d) = dev.details {
+        if let Some(l) = d.left {
+            sub_items.push(("G:", l, d.left_charging));
+        }
+        if let Some(r) = d.right {
+            sub_items.push(("D:", r, d.right_charging));
+        }
+        if let Some(c) = d.case {
+            sub_items.push(("B:", c, d.case_charging));
+        }
+    }
+
+    let sub_step = 1.05f32;
+    let sub_adv = 6.2f32;
+    let sub_item_gap = 10.0f32;
+    let sub_row_w: f32 = if sub_items.is_empty() {
+        0.0
+    } else {
+        let mut w = 0.0;
+        for (idx, (lbl, pct, chg)) in sub_items.iter().enumerate() {
+            if idx > 0 {
+                w += sub_item_gap;
+            }
+            w += measure(lbl, sub_adv) + measure(&format!("{}%", pct), sub_adv);
+            if *chg {
+                w += 9.5;
+            }
+        }
+        w
+    };
+
+    let has_details = !sub_items.is_empty();
+    let pill_w: f32 = pad_x + top_row_w.max(sub_row_w) + pad_x;
+    let pill_h: f32 = if has_details { 44.0 } else { 26.0 };
 
     let canvas_w = (pill_w + 8.0).ceil() as i32;
     let canvas_h = (pill_h + 8.0).ceil() as i32;
-    let mut canvas = Canvas::new(canvas_w, canvas_h);
+    let mut canvas = Canvas::new_scaled(canvas_w, canvas_h, scale);
 
     let ox = 4.0;
     let oy = 4.0;
-    let cy = oy + pill_h * 0.5;
-    let radius = pill_h * 0.5;
+    let radius = if has_details { 11.5 } else { pill_h * 0.5 };
 
     // Drop shadow + dark glass body
     canvas.fill_rounded_rect(
@@ -557,12 +626,13 @@ pub fn render_device_tooltip(dev: &WirelessDevice) -> Canvas {
     );
 
     let b_col = battery_color(dev.battery_percent, dev.is_connected);
+    let top_cy = if has_details { oy + 13.0 } else { oy + pill_h * 0.5 };
 
     // Status dot
-    canvas.fill_circle(ox + pad_x + 3.0, cy, 3.2, b_col);
+    canvas.fill_circle(ox + pad_x + 3.0, top_cy, 3.2, b_col);
 
     // Device Name
-    let text_y = cy - 3.8;
+    let text_y = top_cy - 3.8;
     let name_x = ox + pad_x + dot_zone;
     draw_text_scaled(
         &mut canvas,
@@ -583,10 +653,51 @@ pub fn render_device_tooltip(dev: &WirelessDevice) -> Canvas {
         draw_lightning_bolt(
             &mut canvas,
             pct_x + pct_w + 5.0,
-            cy,
+            top_cy,
             0.95,
             Rgba::new(56, 189, 248, 255),
         );
+    }
+
+    // Second line: G / D / B breakdown
+    if has_details {
+        // Subtle separator line
+        canvas.stroke_segment(
+            ox + pad_x,
+            oy + 23.0,
+            ox + pill_w - pad_x,
+            oy + 23.0,
+            0.8,
+            Rgba::new(255, 255, 255, 24),
+        );
+
+        let sub_cy = oy + 33.5;
+        let sub_y = sub_cy - 3.2;
+        let mut sx = ox + pad_x;
+        let lbl_col = Rgba::new(148, 163, 184, 235);
+        for (idx, (lbl, pct, chg)) in sub_items.iter().enumerate() {
+            if idx > 0 {
+                sx += sub_item_gap;
+            }
+            draw_text_scaled(&mut canvas, lbl, sx, sub_y, sub_step, sub_adv, lbl_col);
+            sx += measure(lbl, sub_adv);
+
+            let pct_str = format!("{}%", pct);
+            let item_col = battery_color(*pct, true);
+            draw_text_scaled(&mut canvas, &pct_str, sx, sub_y, sub_step, sub_adv, item_col);
+            sx += measure(&pct_str, sub_adv);
+
+            if *chg {
+                draw_lightning_bolt(
+                    &mut canvas,
+                    sx + 4.0,
+                    sub_cy,
+                    0.75,
+                    Rgba::new(56, 189, 248, 255),
+                );
+                sx += 9.5;
+            }
+        }
     }
 
     canvas
@@ -604,6 +715,7 @@ pub fn render_pill_overlay(
     is_btn_hovered: bool,
     is_dragging: bool,
     anim_phase: f32,
+    scale: f32,
 ) -> Canvas {
     let count = devices.len().max(1);
 
@@ -619,7 +731,7 @@ pub fn render_pill_overlay(
     let btn_zone_h = 24.0;
     let canvas_w = (pill_w + 8.0) as i32;
     let canvas_h = (pill_h + btn_zone_h + 6.0) as i32;
-    let mut canvas = Canvas::new(canvas_w, canvas_h);
+    let mut canvas = Canvas::new_scaled(canvas_w, canvas_h, scale);
 
     let ox = 4.0;
     let oy = 4.0;
@@ -836,6 +948,135 @@ pub fn render_pill_overlay(
         // Right side of handle: Settings gear (`⚙`)
         draw_settings_gear_icon(&mut canvas, cx + 8.0, h_cy, fg_col);
     }
+
+    canvas
+}
+
+pub const SLIDER_CANVAS_W: i32 = 228;
+pub const SLIDER_CANVAS_H: i32 = 72;
+const SLIDER_TRACK_X0: f32 = 20.0;
+const SLIDER_TRACK_X1: f32 = 208.0;
+
+/// Maps a local physical X coordinate inside the opacity slider canvas to `0.00..=1.00`.
+pub fn slider_x_to_opacity(local_x: i32, scale: f32) -> f32 {
+    let s = scale.clamp(0.5, 4.0);
+    let lx = local_x as f32 / s;
+    let t = ((lx - SLIDER_TRACK_X0) / (SLIDER_TRACK_X1 - SLIDER_TRACK_X0)).clamp(0.0, 1.0);
+    (t * 100.0).round() / 100.0
+}
+
+/// Renders a sleek dark-glass floating opacity slider (`0.00` .. `1.00`) matching BluePill's HUD.
+pub fn render_opacity_slider(opacity: f32, is_dragging: bool, scale: f32) -> Canvas {
+    let op = opacity.clamp(0.0, 1.0);
+    let mut canvas = Canvas::new_scaled(SLIDER_CANVAS_W, SLIDER_CANVAS_H, scale);
+
+    let ox = 4.0;
+    let oy = 4.0;
+    let w = (SLIDER_CANVAS_W - 8) as f32;
+    let h = (SLIDER_CANVAS_H - 8) as f32;
+    let radius = 12.0;
+
+    // Drop shadow + dark glass body
+    canvas.fill_rounded_rect(ox, oy + 2.0, w, h, radius, Rgba::new(0, 0, 0, 130), None);
+    canvas.fill_rounded_rect(
+        ox,
+        oy,
+        w,
+        h,
+        radius,
+        Rgba::new(15, 19, 28, 242),
+        Some((1.0, Rgba::new(255, 255, 255, 40))),
+    );
+
+    // Header row: "OPACITE" on left, numeric "0.78" on right
+    let hdr_y = oy + 10.0;
+    draw_text_scaled(
+        &mut canvas,
+        "OPACITE",
+        SLIDER_TRACK_X0,
+        hdr_y,
+        1.15,
+        6.9,
+        Rgba::new(226, 232, 240, 245),
+    );
+    let val_str = format!("{:.2}", op);
+    let val_w = val_str.len() as f32 * 6.9;
+    draw_text_scaled(
+        &mut canvas,
+        &val_str,
+        SLIDER_TRACK_X1 - val_w + 1.5,
+        hdr_y,
+        1.15,
+        6.9,
+        Rgba::new(52, 211, 153, 255),
+    );
+
+    // Track + active emerald fill
+    let track_cy = oy + 34.0;
+    let track_h = 5.0;
+    let track_w = SLIDER_TRACK_X1 - SLIDER_TRACK_X0;
+    canvas.fill_rounded_rect(
+        SLIDER_TRACK_X0,
+        track_cy - track_h * 0.5,
+        track_w,
+        track_h,
+        track_h * 0.5,
+        Rgba::new(255, 255, 255, 34),
+        None,
+    );
+
+    let thumb_x = SLIDER_TRACK_X0 + track_w * op;
+    let fill_w = (thumb_x - SLIDER_TRACK_X0).max(0.0);
+    if fill_w > 1.0 {
+        canvas.fill_rounded_rect(
+            SLIDER_TRACK_X0,
+            track_cy - track_h * 0.5,
+            fill_w,
+            track_h,
+            track_h * 0.5,
+            Rgba::new(52, 211, 153, 235),
+            None,
+        );
+    }
+
+    // Draggable thumb knob
+    let knob_r = if is_dragging { 7.6 } else { 6.6 };
+    canvas.fill_circle(
+        thumb_x,
+        track_cy + 1.0,
+        knob_r + 1.0,
+        Rgba::new(0, 0, 0, 95),
+    );
+    canvas.fill_circle(thumb_x, track_cy, knob_r, Rgba::new(241, 245, 249, 255));
+    let ring_col = if is_dragging {
+        Rgba::new(56, 189, 248, 255)
+    } else {
+        Rgba::new(52, 211, 153, 255)
+    };
+    canvas.stroke_arc(thumb_x, track_cy, knob_r - 0.8, 1.6, 0.0, 360.0, ring_col);
+
+    // Scale labels: 0.0 / 0.5 / 1.0
+    let lbl_y = oy + 48.0;
+    let lbl_col = Rgba::new(148, 163, 184, 185);
+    draw_text_scaled(&mut canvas, "0.0", SLIDER_TRACK_X0, lbl_y, 0.95, 5.6, lbl_col);
+    draw_text_scaled(
+        &mut canvas,
+        "0.5",
+        (SLIDER_TRACK_X0 + SLIDER_TRACK_X1) * 0.5 - 8.0,
+        lbl_y,
+        0.95,
+        5.6,
+        lbl_col,
+    );
+    draw_text_scaled(
+        &mut canvas,
+        "1.0",
+        SLIDER_TRACK_X1 - 15.5,
+        lbl_y,
+        0.95,
+        5.6,
+        lbl_col,
+    );
 
     canvas
 }
