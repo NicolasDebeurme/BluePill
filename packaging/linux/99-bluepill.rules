@@ -1,0 +1,18 @@
+# BluePill udev rules — grant non-root read/write access to 2.4 GHz wireless dongles
+# Install:
+#   sudo cp 99-bluepill.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Logitech (Lightspeed / Unifying / Bolt / PRO X Wireless)
+KERNEL=="hidraw*", ATTRS{idVendor}=="046d", MODE="0660", TAG+="uaccess"
+# SteelSeries (Arctis / Nova headsets & Aerox / Prime / Rival wireless mice)
+KERNEL=="hidraw*", ATTRS{idVendor}=="1038", MODE="0660", TAG+="uaccess"
+# Corsair (Void / HS70 wireless headsets)
+KERNEL=="hidraw*", ATTRS{idVendor}=="1b1c", MODE="0660", TAG+="uaccess"
+# HyperX / HP (Cloud Alpha Wireless / Cloud Flight)
+KERNEL=="hidraw*", ATTRS{idVendor}=="03f0", MODE="0660", TAG+="uaccess"
+KERNEL=="hidraw*", ATTRS{idVendor}=="0951", MODE="0660", TAG+="uaccess"
+# Razer (Wireless mice & keyboards)
+KERNEL=="hidraw*", ATTRS{idVendor}=="1532", MODE="0660", TAG+="uaccess"
+# Sony (DualSense / DualShock 4)
+KERNEL=="hidraw*", ATTRS{idVendor}=="054c", MODE="0660", TAG+="uaccess"

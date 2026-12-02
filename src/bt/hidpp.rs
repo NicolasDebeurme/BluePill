@@ -70,9 +70,7 @@ fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
     let candidates: Vec<HidInterface> = enumerate_hid_interfaces(Some(&[LOGITECH_VID]))
         .into_iter()
         .filter(|i| {
-            i.caps.UsagePage >= 0xFF00
-                && matches!(i.caps.OutputReportByteLength, 20 | 64)
-                && i.caps.InputReportByteLength >= 20
+            i.usage_page >= 0xFF00 && matches!(i.out_len, 20 | 64) && i.in_len >= 20
         })
         .collect();
 
@@ -85,9 +83,10 @@ fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
         let handles: Vec<_> = candidates
             .iter()
             .map(|iface| {
-                let out_len = iface.caps.OutputReportByteLength as usize;
-                let in_len = iface.caps.InputReportByteLength as usize;
-                s.spawn(move || probe_interface(&iface.path, out_len, in_len, verbose))
+                let out_len = iface.out_len;
+                let in_len = iface.in_len;
+                let has_ids = iface.has_report_ids;
+                s.spawn(move || probe_interface(&iface.path, out_len, in_len, has_ids, verbose))
             })
             .collect();
         handles
@@ -102,10 +101,10 @@ fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
                 "Interface {} (\"{}\", UsagePage 0x{:04X}, Usage 0x{:04X}, out={}, in={})",
                 iface.low_path,
                 iface.product,
-                iface.caps.UsagePage,
-                iface.caps.Usage,
-                iface.caps.OutputReportByteLength,
-                iface.caps.InputReportByteLength
+                iface.usage_page,
+                iface.usage,
+                iface.out_len,
+                iface.in_len
             ));
             log.extend(lines.into_iter().map(|l| format!("    {}", l)));
         }
@@ -179,15 +178,16 @@ fn probe_interface(
     path: &str,
     out_len: usize,
     in_len: usize,
+    has_report_ids: bool,
     verbose: bool,
 ) -> (Vec<SlotResult>, Vec<String>) {
     let mut log = Vec::new();
 
     // 1. Direct device index 0xFF (PRO X Wireless, G733, wired/direct mice)
     {
-        let Some(dev) = HidDevice::open_rw(path) else {
+        let Some(dev) = HidDevice::open_rw(path, has_report_ids) else {
             if verbose {
-                log.push("cannot open interface for read/write (in use exclusively?)".into());
+                log.push("cannot open interface for read/write (in use exclusively or permissions)".into());
             }
             return (Vec::new(), log);
         };
@@ -212,7 +212,7 @@ fn probe_interface(
             .map(|slot| {
                 s.spawn(move || {
                     let mut slot_log = Vec::new();
-                    let probe = match HidDevice::open_rw(path) {
+                    let probe = match HidDevice::open_rw(path, has_report_ids) {
                         Some(dev) => {
                             let conn = HidppConn {
                                 dev: &dev,

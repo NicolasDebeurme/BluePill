@@ -1,9 +1,14 @@
+#[cfg(windows)]
 pub mod airpods;
+#[cfg(windows)]
 pub mod ble;
 pub mod galaxy_buds;
 pub mod hid_brands;
 pub mod hidio;
 pub mod hidpp;
+#[cfg(target_os = "linux")]
+pub mod linux_power;
+#[cfg(windows)]
 pub mod pnp;
 
 use std::collections::HashMap;
@@ -210,9 +215,27 @@ fn scan_inner(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
     let mut map: HashMap<String, WirelessDevice> = HashMap::new();
     let mut log: Vec<String> = Vec::new();
 
-    // 1. Windows PnP Bluetooth Battery property
-    for dev in pnp::scan_pnp_bluetooth_devices() {
-        map.insert(dev.id.clone(), dev);
+    // 1. OS-native Bluetooth & kernel peripheral battery sources
+    #[cfg(windows)]
+    {
+        for dev in pnp::scan_pnp_bluetooth_devices() {
+            map.insert(dev.id.clone(), dev);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (linux_devs, linux_log) = linux_power::scan_linux_batteries(verbose);
+        if verbose {
+            log.push("-- Linux power_supply / UPower --".into());
+            if linux_log.is_empty() {
+                log.push("No sysfs/UPower peripheral batteries found.".into());
+            } else {
+                log.extend(linux_log);
+            }
+        }
+        for dev in linux_devs {
+            map.insert(dev.id.clone(), dev);
+        }
     }
 
     // 2. Logitech HID++ 2.0 & 2.4GHz Wireless USB Dongles (Direct + Multi-slot Unifying/Bolt)
@@ -223,12 +246,12 @@ fn scan_inner(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
                 "HID {:04X}:{:04X} mi={:?} UP=0x{:04X} U=0x{:04X} out={} in={} feat={} \"{}\"",
                 iface.vid,
                 iface.pid,
-                hidio::interface_number(&iface.low_path),
-                iface.caps.UsagePage,
-                iface.caps.Usage,
-                iface.caps.OutputReportByteLength,
-                iface.caps.InputReportByteLength,
-                iface.caps.FeatureReportByteLength,
+                iface.interface_num,
+                iface.usage_page,
+                iface.usage,
+                iface.out_len,
+                iface.in_len,
+                iface.feat_len,
                 iface.product
             ));
         }
@@ -236,11 +259,11 @@ fn scan_inner(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
         log.push("-- Logitech HID++ 2.0 probe --".into());
         log.extend(hidpp_log);
         for dev in devs {
-            map.insert(dev.id.clone(), dev);
+            upsert_rich_device(&mut map, dev);
         }
     } else {
         for dev in hidpp::scan_hidpp_devices() {
-            map.insert(dev.id.clone(), dev);
+            upsert_rich_device(&mut map, dev);
         }
     }
 
@@ -262,28 +285,31 @@ fn scan_inner(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
         }
     }
 
-    // 4. Apple AirPods / Beats via BLE Proximity Pairing advertisements
-    let airpods_wait = if verbose { 3500 } else { 1500 };
-    let airpods_devs = airpods::scan_airpods(airpods_wait);
-    if verbose {
-        log.push("-- AirPods / Beats BLE probe --".into());
-        match airpods::latest_reading() {
-            Some(r) => log.push(format!(
-                "Model: {} (0x{:04X}) | L={:?}% (chg={}) R={:?}% (chg={}) Case={:?}% (chg={})",
-                airpods::model_name(r.model),
-                r.model,
-                r.left,
-                r.left_charging,
-                r.right,
-                r.right_charging,
-                r.case,
-                r.case_charging
-            )),
-            None => log.push("No connected AirPods/Beats advertisement received.".into()),
+    // 4. Apple AirPods / Beats via BLE Proximity Pairing advertisements (Windows WinRT watcher)
+    #[cfg(windows)]
+    {
+        let airpods_wait = if verbose { 3500 } else { 1500 };
+        let airpods_devs = airpods::scan_airpods(airpods_wait);
+        if verbose {
+            log.push("-- AirPods / Beats BLE probe --".into());
+            match airpods::latest_reading() {
+                Some(r) => log.push(format!(
+                    "Model: {} (0x{:04X}) | L={:?}% (chg={}) R={:?}% (chg={}) Case={:?}% (chg={})",
+                    airpods::model_name(r.model),
+                    r.model,
+                    r.left,
+                    r.left_charging,
+                    r.right,
+                    r.right_charging,
+                    r.case,
+                    r.case_charging
+                )),
+                None => log.push("No connected AirPods/Beats advertisement received.".into()),
+            }
         }
-    }
-    for dev in airpods_devs {
-        upsert_rich_device(&mut map, dev);
+        for dev in airpods_devs {
+            upsert_rich_device(&mut map, dev);
+        }
     }
 
     // 5. Samsung Galaxy Buds (RFCOMM SPP — exact Left / Right / Case breakdown)
@@ -304,12 +330,15 @@ fn scan_inner(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
     }
 
     // 6. WinRT BLE GATT Battery Service fallback for BLE devices missing PnP battery
-    for dev in ble::scan_ble_gatt_devices() {
-        let already_found_by_name = map
-            .values()
-            .any(|existing| existing.name.eq_ignore_ascii_case(&dev.name));
-        if !already_found_by_name {
-            map.entry(dev.id.clone()).or_insert(dev);
+    #[cfg(windows)]
+    {
+        for dev in ble::scan_ble_gatt_devices() {
+            let already_found_by_name = map
+                .values()
+                .any(|existing| existing.name.eq_ignore_ascii_case(&dev.name));
+            if !already_found_by_name {
+                map.entry(dev.id.clone()).or_insert(dev);
+            }
         }
     }
 

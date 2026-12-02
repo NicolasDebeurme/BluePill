@@ -1,13 +1,14 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 pub mod bt;
 pub mod config;
+#[cfg(windows)]
 pub mod tray;
 pub mod ui;
+#[cfg(windows)]
 pub mod updater;
 
 use std::env;
-use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -20,9 +21,11 @@ fn main() {
 }
 
 fn run_diagnostics() {
-    // Release builds use the Windows GUI subsystem; attach to the caller's console so
+    // Windows release builds use the GUI subsystem; attach to the caller's console so
     // `bluepill.exe --diag` prints in PowerShell / CMD.
+    #[cfg(windows)]
     unsafe {
+        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 

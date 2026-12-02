@@ -3,7 +3,9 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
@@ -61,12 +63,32 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn config_path() -> PathBuf {
-        if let Ok(mut exe_path) = env::current_exe() {
-            exe_path.pop();
-            exe_path.push("config.toml");
-            return exe_path;
+        #[cfg(windows)]
+        {
+            if let Ok(mut exe_path) = env::current_exe() {
+                exe_path.pop();
+                exe_path.push("config.toml");
+                return exe_path;
+            }
+            PathBuf::from("config.toml")
         }
-        PathBuf::from("config.toml")
+        #[cfg(not(windows))]
+        {
+            if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+                if !xdg.trim().is_empty() {
+                    return PathBuf::from(xdg).join("bluepill").join("config.toml");
+                }
+            }
+            if let Ok(home) = env::var("HOME") {
+                if !home.trim().is_empty() {
+                    return PathBuf::from(home)
+                        .join(".config")
+                        .join("bluepill")
+                        .join("config.toml");
+                }
+            }
+            PathBuf::from("config.toml")
+        }
     }
 
     pub fn load() -> Self {
@@ -189,7 +211,11 @@ impl AppConfig {
             disabled_joined
         );
 
-        let _ = fs::write(Self::config_path(), content);
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, content);
     }
 
     pub fn is_device_enabled(&self, device_id: &str) -> bool {
@@ -206,13 +232,17 @@ impl AppConfig {
     }
 }
 
+#[cfg(windows)]
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0";
+#[cfg(windows)]
 const APP_VALUE_NAME: &str = "BluePill\0";
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+#[cfg(windows)]
 pub fn is_autostart_enabled() -> bool {
     unsafe {
         let subkey = to_wide(RUN_SUBKEY);
@@ -245,6 +275,7 @@ pub fn is_autostart_enabled() -> bool {
     }
 }
 
+#[cfg(windows)]
 pub fn set_autostart(enable: bool) {
     unsafe {
         let subkey = to_wide(RUN_SUBKEY);
@@ -279,5 +310,56 @@ pub fn set_autostart(enable: bool) {
             let _ = RegDeleteValueW(hkey, PCWSTR(val_name.as_ptr()));
         }
         let _ = RegCloseKey(hkey);
+    }
+}
+
+#[cfg(not(windows))]
+fn desktop_entry_path() -> Option<PathBuf> {
+    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            return Some(PathBuf::from(xdg).join("autostart").join("bluepill.desktop"));
+        }
+    }
+    let home = env::var("HOME").ok()?;
+    if home.trim().is_empty() {
+        return None;
+    }
+    Some(
+        PathBuf::from(home)
+            .join(".config")
+            .join("autostart")
+            .join("bluepill.desktop"),
+    )
+}
+
+#[cfg(not(windows))]
+pub fn is_autostart_enabled() -> bool {
+    desktop_entry_path().map(|p| p.exists()).unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn set_autostart(enable: bool) {
+    let Some(path) = desktop_entry_path() else {
+        return;
+    };
+    if enable {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(exe) = env::current_exe() {
+            let entry = format!(
+                "[Desktop Entry]\n\
+                 Type=Application\n\
+                 Name=BluePill\n\
+                 Comment=Wireless & Bluetooth Battery HUD\n\
+                 Exec=\"{}\"\n\
+                 Terminal=false\n\
+                 X-GNOME-Autostart-enabled=true\n",
+                exe.display()
+            );
+            let _ = fs::write(path, entry);
+        }
+    } else {
+        let _ = fs::remove_file(path);
     }
 }

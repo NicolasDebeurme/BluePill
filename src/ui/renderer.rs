@@ -53,6 +53,29 @@ impl Canvas {
     }
 
     #[inline]
+    pub fn apply_opacity(&mut self, opacity: f32) {
+        let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+        if a >= 255 {
+            return;
+        }
+        if a == 0 {
+            self.pixels.fill(0);
+            return;
+        }
+        for px in &mut self.pixels {
+            let p = *px;
+            if p == 0 {
+                continue;
+            }
+            let pa = (((p >> 24) & 0xFF) * a + 127) / 255;
+            let pr = (((p >> 16) & 0xFF) * a + 127) / 255;
+            let pg = (((p >> 8) & 0xFF) * a + 127) / 255;
+            let pb = ((p & 0xFF) * a + 127) / 255;
+            *px = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+        }
+    }
+
+    #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, color: Rgba) {
         if x < 0 || y < 0 || x >= self.width || y >= self.height || color.a == 0 {
             return;
@@ -1079,4 +1102,205 @@ pub fn render_opacity_slider(opacity: f32, is_dragging: bool, scale: f32) -> Can
     );
 
     canvas
+}
+
+#[cfg(target_os = "linux")]
+pub mod linux_menu {
+    use super::*;
+    use crate::config::{AppConfig, OverlayPosition};
+
+    pub const MENU_W: i32 = 228;
+    pub const MENU_H: i32 = 204;
+    const TRACK_X0: f32 = 20.0;
+    const TRACK_X1: f32 = 208.0;
+    const SLIDER_Y0: f32 = 16.0;
+    const SLIDER_Y1: f32 = 58.0;
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum MenuHit {
+        Slider(f32),
+        CyclePosition,
+        TogglePercent,
+        ToggleDisconnected,
+        Refresh,
+        Quit,
+        None,
+    }
+
+    pub fn slider_x_to_opacity(local_x: i32, scale: f32) -> f32 {
+        let s = scale.clamp(0.5, 4.0);
+        let lx = local_x as f32 / s;
+        let t = ((lx - TRACK_X0) / (TRACK_X1 - TRACK_X0)).clamp(0.0, 1.0);
+        (t * 100.0).round() / 100.0
+    }
+
+    pub fn hit_test(local_x: i32, local_y: i32, scale: f32) -> MenuHit {
+        let s = scale.clamp(0.5, 4.0);
+        let lx = local_x as f32 / s;
+        let ly = local_y as f32 / s;
+        if lx < 8.0 || lx > (MENU_W as f32 - 8.0) {
+            return MenuHit::None;
+        }
+        if ly >= SLIDER_Y0 && ly <= SLIDER_Y1 {
+            return MenuHit::Slider(slider_x_to_opacity(local_x, scale));
+        }
+        let rows = [
+            (66.0, 90.0, MenuHit::CyclePosition),
+            (92.0, 116.0, MenuHit::TogglePercent),
+            (118.0, 142.0, MenuHit::ToggleDisconnected),
+            (144.0, 168.0, MenuHit::Refresh),
+            (170.0, 194.0, MenuHit::Quit),
+        ];
+        for (y0, y1, action) in rows {
+            if ly >= y0 && ly <= y1 {
+                return action;
+            }
+        }
+        MenuHit::None
+    }
+
+    pub fn render_settings_panel(
+        cfg: &AppConfig,
+        is_dragging_slider: bool,
+        scale: f32,
+    ) -> Canvas {
+        let op = cfg.opacity.clamp(0.0, 1.0);
+        let mut canvas = Canvas::new_scaled(MENU_W, MENU_H, scale);
+        let ox = 4.0;
+        let oy = 4.0;
+        let w = (MENU_W - 8) as f32;
+        let h = (MENU_H - 8) as f32;
+
+        canvas.fill_rounded_rect(ox, oy + 2.0, w, h, 12.0, Rgba::new(0, 0, 0, 130), None);
+        canvas.fill_rounded_rect(
+            ox,
+            oy,
+            w,
+            h,
+            12.0,
+            Rgba::new(15, 19, 28, 242),
+            Some((1.0, Rgba::new(255, 255, 255, 40))),
+        );
+
+        // Opacity slider header
+        let hdr_y = oy + 10.0;
+        draw_text_scaled(
+            &mut canvas,
+            "OPACITE",
+            TRACK_X0,
+            hdr_y,
+            1.1,
+            6.6,
+            Rgba::new(226, 232, 240, 245),
+        );
+        let val_str = format!("{:.2}", op);
+        let val_w = val_str.len() as f32 * 6.6;
+        draw_text_scaled(
+            &mut canvas,
+            &val_str,
+            TRACK_X1 - val_w + 1.5,
+            hdr_y,
+            1.1,
+            6.6,
+            Rgba::new(52, 211, 153, 255),
+        );
+
+        // Track + fill + knob
+        let track_cy = oy + 34.0;
+        let track_h = 5.0;
+        let track_w = TRACK_X1 - TRACK_X0;
+        canvas.fill_rounded_rect(
+            TRACK_X0,
+            track_cy - track_h * 0.5,
+            track_w,
+            track_h,
+            track_h * 0.5,
+            Rgba::new(255, 255, 255, 34),
+            None,
+        );
+        let thumb_x = TRACK_X0 + track_w * op;
+        let fill_w = (thumb_x - TRACK_X0).max(0.0);
+        if fill_w > 1.0 {
+            canvas.fill_rounded_rect(
+                TRACK_X0,
+                track_cy - track_h * 0.5,
+                fill_w,
+                track_h,
+                track_h * 0.5,
+                Rgba::new(52, 211, 153, 235),
+                None,
+            );
+        }
+        let knob_r = if is_dragging_slider { 7.4 } else { 6.4 };
+        canvas.fill_circle(thumb_x, track_cy, knob_r, Rgba::new(241, 245, 249, 255));
+        canvas.stroke_arc(
+            thumb_x,
+            track_cy,
+            knob_r - 0.8,
+            1.5,
+            0.0,
+            360.0,
+            Rgba::new(52, 211, 153, 255),
+        );
+
+        // Divider
+        canvas.stroke_segment(
+            ox + 10.0,
+            60.0,
+            ox + w - 10.0,
+            60.0,
+            0.8,
+            Rgba::new(255, 255, 255, 24),
+        );
+
+        let pos_lbl = match cfg.position {
+            OverlayPosition::TopRight => "COIN: HAUT-DROITE",
+            OverlayPosition::TopLeft => "COIN: HAUT-GAUCHE",
+            OverlayPosition::BottomRight => "COIN: BAS-DROITE",
+            OverlayPosition::BottomLeft => "COIN: BAS-GAUCHE",
+            OverlayPosition::Custom => "COIN: LIBRE",
+        };
+        let pct_lbl = if cfg.show_percentage {
+            "TEXTE %: ON"
+        } else {
+            "TEXTE %: OFF"
+        };
+        let off_lbl = if cfg.show_disconnected {
+            "HORS-LIGNE: ON"
+        } else {
+            "HORS-LIGNE: OFF"
+        };
+
+        let items: [(f32, &str, Rgba); 5] = [
+            (72.0, pos_lbl, Rgba::new(226, 232, 240, 235)),
+            (
+                98.0,
+                pct_lbl,
+                if cfg.show_percentage {
+                    Rgba::new(52, 211, 153, 245)
+                } else {
+                    Rgba::new(148, 163, 184, 235)
+                },
+            ),
+            (
+                124.0,
+                off_lbl,
+                if cfg.show_disconnected {
+                    Rgba::new(52, 211, 153, 245)
+                } else {
+                    Rgba::new(148, 163, 184, 235)
+                },
+            ),
+            (150.0, "ACTUALISER", Rgba::new(56, 189, 248, 245)),
+            (176.0, "QUITTER", Rgba::new(248, 113, 113, 245)),
+        ];
+
+        for (y, text, col) in items {
+            draw_text_scaled(&mut canvas, text, TRACK_X0, y, 1.05, 6.3, col);
+        }
+
+        // Apply live preview opacity to the panel (same floor as Windows slider)
+        canvas.apply_opacity(op.max(0.14));
+        canvas
+    }
 }

@@ -8,23 +8,36 @@
 //! status frame within a short bounded timeout and immediately close the socket so zero idle
 //! resources or background threads are kept alive.
 
-use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use std::thread;
+
+#[cfg(windows)]
 use windows::core::GUID;
+#[cfg(windows)]
 use windows::Devices::Bluetooth::Rfcomm::RfcommDeviceService;
+#[cfg(windows)]
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice};
+#[cfg(windows)]
 use windows::Devices::Enumeration::DeviceInformation;
+#[cfg(windows)]
 use windows::Foundation::{AsyncStatus, IAsyncAction};
+#[cfg(windows)]
 use windows::Networking::Sockets::StreamSocket;
+#[cfg(windows)]
 use windows::Storage::Streams::{DataReader, DataReaderLoadOperation, InputStreamOptions};
 
 use super::{DeviceKind, EarbudBattery, WirelessDevice};
 
 // Samsung Galaxy Buds RFCOMM SPP Service UUIDs (from GalaxyBudsClient)
+#[cfg(windows)]
 const UUID_SPP_NEW: GUID = GUID::from_u128(0x2E73A4AD_332D_41FC_90E2_16BEF06523F2);
+#[cfg(windows)]
 const UUID_SMEP_SPP: GUID = GUID::from_u128(0xF8620674_A1ED_41AB_A8B9_DE9AD655729D);
+#[cfg(windows)]
 const UUID_SPP_LEGACY: GUID = GUID::from_u128(0x00001102_0000_1000_8000_00805F9B34FD);
+#[cfg(windows)]
 const UUID_SPP_STANDARD: GUID = GUID::from_u128(0x00001101_0000_1000_8000_00805F9B34FB);
 
 const SOM_STANDARD: u8 = 0xFD;
@@ -50,6 +63,7 @@ pub fn scan_galaxy_buds_verbose() -> (Vec<WirelessDevice>, Vec<String>) {
     scan(true)
 }
 
+#[cfg(windows)]
 fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
     let mut out = Vec::new();
     let mut log = Vec::new();
@@ -57,6 +71,233 @@ fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
     (out, log)
 }
 
+#[cfg(target_os = "linux")]
+fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut log = Vec::new();
+    scan_linux(&mut out, &mut log, verbose);
+    (out, log)
+}
+
+#[cfg(target_os = "linux")]
+fn scan_linux(out: &mut Vec<WirelessDevice>, log: &mut Vec<String>, verbose: bool) {
+    use std::process::Command;
+
+    // Discover connected Galaxy Buds via `bluetoothctl devices Connected`
+    let Ok(output) = Command::new("bluetoothctl")
+        .args(["devices", "Connected"])
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        // Format: `Device AA:BB:CC:DD:EE:FF Galaxy Buds2 Pro`
+        let Some(rest) = line.trim().strip_prefix("Device ") else {
+            continue;
+        };
+        let Some((mac_str, name_str)) = rest.split_once(' ') else {
+            continue;
+        };
+        let name = name_str.trim().to_string();
+        let low = name.to_lowercase();
+        if !low.contains("galaxy buds") {
+            continue;
+        }
+        let Some(bdaddr) = parse_mac_le(mac_str) else {
+            continue;
+        };
+
+        // Try common Samsung RFCOMM channels (SDP channel is typically 1..=5, usually 1 or 2)
+        let is_legacy = low.contains("galaxy buds (");
+        if verbose {
+            log.push(format!("\"{}\" ({}): probing Linux RFCOMM...", name, mac_str));
+        }
+
+        let mut details_opt = None;
+        for ch in [1u8, 2, 3, 4, 5] {
+            if let Some(d) = query_linux_rfcomm(bdaddr, ch, is_legacy, verbose, log) {
+                details_opt = Some(d);
+                break;
+            }
+        }
+
+        let Some(details) = details_opt else {
+            if verbose {
+                log.push(format!("\"{}\": no RFCOMM status frame received.", name));
+            }
+            continue;
+        };
+
+        let buds: Vec<(u8, bool)> = [
+            (details.left, details.left_charging),
+            (details.right, details.right_charging),
+        ]
+        .into_iter()
+        .filter_map(|(lvl, chg)| lvl.map(|l| (l, chg)))
+        .collect();
+        let pct = buds
+            .iter()
+            .map(|(l, _)| *l)
+            .min()
+            .or(details.case)
+            .unwrap_or(0);
+        let charging = buds.iter().any(|(_, c)| *c);
+
+        out.push(WirelessDevice {
+            id: format!("gbuds:{}", mac_str.replace(':', "")),
+            name,
+            kind: DeviceKind::Headset,
+            battery_percent: pct,
+            is_charging: charging,
+            is_connected: true,
+            details: Some(details),
+            source: "Samsung Galaxy Buds RFCOMM",
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_mac_le(mac: &str) -> Option<[u8; 6]> {
+    let parts: Vec<&str> = mac.split(':').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut out = [0u8; 6];
+    // BlueZ sockaddr_rc stores BDADDR in little-endian byte order
+    for (i, p) in parts.iter().enumerate() {
+        out[5 - i] = u8::from_str_radix(p, 16).ok()?;
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct SockAddrRc {
+    rc_family: libc::sa_family_t,
+    rc_bdaddr: [u8; 6],
+    rc_channel: u8,
+}
+
+#[cfg(target_os = "linux")]
+fn query_linux_rfcomm(
+    bdaddr: [u8; 6],
+    channel: u8,
+    is_legacy: bool,
+    verbose: bool,
+    log: &mut Vec<String>,
+) -> Option<EarbudBattery> {
+    const AF_BLUETOOTH: libc::c_int = 31;
+    const BTPROTO_RFCOMM: libc::c_int = 3;
+
+    let fd = unsafe {
+        libc::socket(
+            AF_BLUETOOTH,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK,
+            BTPROTO_RFCOMM,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+
+    let addr = SockAddrRc {
+        rc_family: AF_BLUETOOTH as libc::sa_family_t,
+        rc_bdaddr: bdaddr,
+        rc_channel: channel,
+    };
+
+    let rc = unsafe {
+        libc::connect(
+            fd,
+            &addr as *const SockAddrRc as *const libc::sockaddr,
+            std::mem::size_of::<SockAddrRc>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, CONNECT_TIMEOUT.as_millis() as libc::c_int) };
+        if ready <= 0 || (pfd.revents & libc::POLLOUT) == 0 {
+            unsafe { libc::close(fd) };
+            return None;
+        }
+        let mut so_err: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                &mut so_err as *mut _ as *mut _,
+                &mut len,
+            );
+        }
+        if so_err != 0 {
+            unsafe { libc::close(fd) };
+            return None;
+        }
+    }
+
+    let deadline = Instant::now() + READ_TIMEOUT;
+    let mut accum = Vec::with_capacity(256);
+    let mut chunk = [0u8; 256];
+    let mut best: Option<EarbudBattery> = None;
+
+    while Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, rem.as_millis().max(1) as libc::c_int) };
+        if ready <= 0 || (pfd.revents & libc::POLLIN) == 0 {
+            break;
+        }
+        let n = unsafe { libc::read(fd, chunk.as_mut_ptr() as *mut _, chunk.len()) };
+        if n <= 0 {
+            break;
+        }
+        accum.extend_from_slice(&chunk[..n as usize]);
+
+        for (msg_id, payload, legacy_frame) in extract_frames(&mut accum) {
+            if verbose {
+                log.push(format!(
+                    "    ch {} rx msg 0x{:02X} ({} bytes)",
+                    channel,
+                    msg_id,
+                    payload.len()
+                ));
+            }
+            if let Some(parsed) = parse_status_payload(msg_id, &payload, is_legacy || legacy_frame)
+            {
+                best = Some(parsed);
+                if msg_id == MSG_STATUS_UPDATED {
+                    break;
+                }
+            }
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+
+    unsafe { libc::close(fd) };
+    best
+}
+
+#[cfg(windows)]
 fn scan_inner(
     out: &mut Vec<WirelessDevice>,
     log: &mut Vec<String>,
@@ -167,6 +408,7 @@ fn scan_inner(
     Ok(())
 }
 
+#[cfg(windows)]
 fn pick_samsung_service(
     services: &windows::Foundation::Collections::IVectorView<RfcommDeviceService>,
     allow_standard_spp: bool,
@@ -193,6 +435,7 @@ fn pick_samsung_service(
     fallback
 }
 
+#[cfg(windows)]
 fn query_buds_rfcomm(
     service: &RfcommDeviceService,
     is_legacy: bool,
@@ -266,6 +509,7 @@ fn query_buds_rfcomm(
     best
 }
 
+#[cfg(windows)]
 fn wait_action(op: &IAsyncAction, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
@@ -283,6 +527,7 @@ fn wait_action(op: &IAsyncAction, timeout: Duration) -> bool {
     }
 }
 
+#[cfg(windows)]
 fn wait_load(op: &DataReaderLoadOperation, timeout: Duration) -> Option<u32> {
     let deadline = Instant::now() + timeout;
     loop {

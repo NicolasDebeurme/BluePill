@@ -2,6 +2,19 @@
 
 All notable changes to **BluePill** will be documented in this file.
 
+## [0.4.0] - 2026-12-02
+
+### Added
+- **Support Linux (Wayland `wlr-layer-shell` + X11)** :
+  - Overlay natif **Wayland** (`zwlr_layer_shell_v1` + `memfd_create` SHM + mise à l'échelle `wl_output`) pour KDE Plasma 6, Hyprland, Sway, Cosmic, Niri, Wayfire, SteamOS/Bazzite, etc.
+  - Fallback automatique vers **X11** (`x11rb` ARGB 32-bit, `RandR` multi-écrans, `XShape` click-through, drag-and-drop direct ; forçable via `--x11`).
+  - Panneau de paramètres dark-glass intégré (clic droit ou engrenage) avec slider d'opacité temps réel (`0.00` → `1.00`), choix du coin, affichage `%`, appareils hors-ligne et actualisation.
+  - Lecture native Linux des batteries via `/sys/class/power_supply/*` + fallback `upower -d` (BlueZ), `/dev/hidraw*` avec parseur de descripteur HID pur Rust pour tous les dongles 2.4 GHz (Logitech HID++, SteelSeries casques & souris, Corsair, HyperX, Razer, Sony), et socket RFCOMM `AF_BLUETOOTH` pour **Samsung Galaxy Buds** (`G / D / B`).
+  - Configuration XDG (`~/.config/bluepill/config.toml`), autostart `~/.config/autostart/bluepill.desktop`, règles udev (`packaging/linux/99-bluepill.rules`) et publication automatique du binaire `bluepill-linux-x64` dans GitHub Releases.
+
+### Changed
+- Unification de la couche HID (`hidio.rs`) entre Windows et Linux : réduction de la taille du binaire Windows release (~525 KB) et suppression des anciens threads HID bloquants dans `hid_brands.rs`.
+
 ## [0.3.2] - 2026-12-02
 
 ### Added
