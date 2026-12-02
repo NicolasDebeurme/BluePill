@@ -1,79 +1,97 @@
-# 💊 BluePill — Zero-RAM Wireless & Bluetooth Battery HUD for Windows
+# 💊 BluePill — Zero-RAM Wireless & Bluetooth Battery HUD (Windows & Linux)
 
-> **Ultra-lightweight native Windows overlay (`< 5 MB RAM`, `0% CPU` idle, `< 500 KB` portable `.exe`)** displaying real-time battery levels for your Bluetooth and 2.4 GHz wireless peripherals (Headsets, Mice, Keyboards, Gamepads, Phones) with discrete vector pictograms.
+> **Ultra-lightweight native HUD overlay (`< 5 MB RAM`, `0% CPU` idle, `~525 KB` standalone binary)** displaying real-time battery levels for your Bluetooth and 2.4 GHz wireless peripherals (Headsets, Earbuds, Mice, Keyboards, Gamepads, Phones) with crisp SDF vector pictograms.
 
 ## ⬇️ Download / Téléchargement direct
 
-- **[Télécharger `bluepill.exe` (dernière version)](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/bluepill.exe)** — Un seul fichier portable, aucune installation requise !
-- *(Note Windows SmartScreen : comme le binaire open-source n'est pas signé par un certificat payant, Windows Defender peut afficher un avertissement au premier lancement. Clique sur **« Informations complémentaires » → « Exécuter quand même »**. Le `.exe` est compilé publiquement par GitHub Actions directement depuis ce code source.)*
+- **Windows x64** : **[Télécharger `bluepill.exe`](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/bluepill.exe)** — Un seul fichier portable (~525 KB), aucune installation requise.
+  - *(Note Windows SmartScreen : comme le binaire open-source n'est pas signé par un certificat payant, Windows Defender peut afficher un avertissement au premier lancement. Clique sur **« Informations complémentaires » → « Exécuter quand même »**. Le binaire est compilé publiquement par GitHub Actions depuis ce code source.)*
+- **Linux x64 (Wayland `wlr-layer-shell` + X11)** : **[Télécharger `bluepill-linux-x64`](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/bluepill-linux-x64)** + **[`99-bluepill.rules`](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/99-bluepill.rules)**
+  ```bash
+  chmod +x bluepill-linux-x64
+  # Optionnel : accès non-root aux dongles USB 2.4 GHz (/dev/hidraw*)
+  sudo cp 99-bluepill.rules /etc/udev/rules.d/
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ./bluepill-linux-x64
+  ```
+- 📜 Voir l'historique complet des versions dans **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 
 ## ✨ Features / Fonctionnalités
 
 ### 🇫🇷 En Français
-- **Zéro RAM & Zéro CPU** : Écrit en **Rust pur** avec l'API Win32 (`UpdateLayeredWindow`) et un moteur de rendu vectoriel SDF (Signed Distance Field) intégré — **aucune WebView, aucun Electron, ni Direct2D/GDI+ lourd**. Consomme **~2 Mo de RAM** et **0% de CPU** au repos.
-- **Compatibilité Multi-Marques Hybride (Bluetooth + Dongles 2.4 GHz + Manettes)** :
-  1. **Windows PnP Bluetooth (`DEVPKEY_Bluetooth_Battery`) & WinRT BLE GATT (`0x180F`)** : Casques/écouteurs Bluetooth (Sony WH/WF, Bose, JBL, Sennheiser, AirPods, Beats), souris/claviers BLE (Keychron, Logitech MX BT, Apple Magic), manettes Xbox & smartphones.
-  2. **Logitech HID++ 2.0 (Lightspeed / Unifying / Bolt)** : Casques (**PRO X Wireless**, G733, G535, G935) et récepteurs multi-appareils (slots `1..6` : **G Pro X Superlight**, G502, G305, G915, MX Master, MX Keys) sans G HUB.
-  3. **SteelSeries Wireless (2.4 GHz HID)** : Arctis 1, 7, 7 2019, 7+, 7P, 7X, Pro, Nova 5 / 5X, Nova 7 / 7X / 7P (Gen 1 & Gen 2).
-  4. **Corsair Wireless (2.4 GHz HID)** : Void, Void Pro, Void Elite, HS70 / HS70 Pro.
-  5. **HyperX Wireless (2.4 GHz HID)** : Cloud Alpha Wireless, Cloud Flight.
-  6. **Razer Wireless (2.4 GHz HID)** : Souris & claviers sans-fil Razer (Viper, DeathAdder, Basilisk, Orochi, Naga, BlackWidow).
-  7. **Sony PlayStation (USB & Bluetooth HID)** : Manettes **PS5 DualSense / DualSense Edge** et **PS4 DualShock 4**.
-- **Design Minimaliste, Tooltip & Animation de Charge** :
-  - Pilule verticale ultra-compacte sans bordure (forme un **cercle parfait** avec 1 seul appareil sans `%`), fond quasi-invisible hors survol.
-  - **Tooltip flottant au survol** : Passe ta souris sur n'importe quel icône pour voir son nom exact et son `%` de batterie (même en mode compact sans texte).
-  - **Animation de charge** : Éclair vectoriel (`⚡`) et anneau lumineux animé uniquement lorsqu'un appareil est en charge (`0% CPU` au repos).
-  - **Poignée `⠿ ⚙️` au survol uniquement** : Toute la pilule reste 100% *click-through* ; seule la petite poignée en bas capte la souris (**clic = ouvre les paramètres persistants**, **glisser = déplace l'overlay**, avec blocage intelligent aux bords d'écran).
-  - **Raccourci clavier global `Ctrl+Alt+B`** : Affiche ou masque l'overlay instantanément depuis n'importe où (même en jeu).
-  - **Vérificateur de mises à jour intégré** : Bouton `🌐 Vérifier les mises à jour` dans le menu pour rester sur la dernière release GitHub.
-
----
+- **Zéro RAM & Zéro CPU** : Écrit en **Rust pur** avec un moteur de rendu vectoriel SDF (Signed Distance Field) intégré — **aucune WebView, aucun Electron, ni GTK/Qt**. Consomme **~2 Mo de RAM** et **0 % de CPU** au repos.
+- **Compatibilité Multi-Marques Hybride (Bluetooth + Dongles 2.4 GHz + Écouteurs + Manettes)** :
+  1. **Bluetooth natif OS** : Windows PnP (`DEVPKEY_Bluetooth_Battery`) + BLE GATT (`0x180F`) ; Linux `/sys/class/power_supply/*` + `upower -d` (BlueZ). Couvre Sony WH/WF/LinkBuds, Bose QuietComfort, JBL, Sennheiser Momentum, Jabra, Soundcore, Nothing Ear, Marshall, Shokz, Huawei FreeBuds, Google Pixel Buds, Keychron, manettes Xbox & smartphones.
+  2. **Apple AirPods & Beats** *(Windows)* : Lecture passive des annonces BLE *Apple Proximity Pairing* (`0x004C`, 0 % CPU quand déconnectés) avec détail **Gauche / Droite / Boîtier (`G / D / B`)**.
+  3. **Samsung Galaxy Buds** *(Windows & Linux)* : Protocole natif Bluetooth RFCOMM/SPP (Buds, Buds+, Live, Pro, Buds2/2 Pro, FE, Buds3/3 Pro, Buds4/Pro, CRC16-CCITT) avec détail **Gauche / Droite / Boîtier (`G / D / B`)** et état de charge individuel.
+  4. **Logitech HID++ 2.0 (Lightspeed / Unifying / Bolt)** : Casques (**PRO X Wireless**, G733, G535, G935) et récepteurs multi-appareils (slots `1..6` : **G Pro X Superlight**, G502, G305, G915, MX Master, MX Keys), sans G HUB et compatibles même si G HUB tourne en parallèle.
+  5. **SteelSeries Wireless (2.4 GHz HID)** :
+     - **Casques** : Arctis 1, 7, 7 2019, 7+, 7P, 7X, Pro, Nova 5 / 5X, Nova 7 / 7X / 7P (Gen 1 & Gen 2).
+     - **Souris** : **Aerox 3 / 5 / 9 Wireless** (dont Aerox 3 Snow `0x1838`), **Prime Wireless**, **Rival 3 Wireless** (dongle 2.4 GHz & USB-C).
+  6. **Corsair Wireless (2.4 GHz HID)** : Void, Void Pro, Void Elite, HS70 / HS70 Pro.
+  7. **HyperX Wireless (2.4 GHz HID)** : Cloud Alpha Wireless, Cloud Flight.
+  8. **Razer Wireless (2.4 GHz HID)** : Souris & claviers sans fil Razer (Viper, DeathAdder, Basilisk, Orochi, Naga, BlackWidow).
+  9. **Sony PlayStation (USB & Bluetooth HID)** : Manettes **PS5 DualSense / DualSense Edge** et **PS4 DualShock 4**.
+- **Design Minimaliste, Opacité & Haute Résolution** :
+  - Pilule verticale ultra-compacte sans bordure (forme un **cercle parfait** avec 1 seul appareil sans `%`), fond quasi invisible hors survol.
+  - **Tooltip flottant au survol** : Affiche le nom exact, le `%`, et une **2e ligne `G:XX%  D:XX%  B:XX%`** (avec couleur et éclair individuel par écouteur/boîtier) pour les AirPods, Beats et Galaxy Buds.
+  - **Slider d'opacité temps réel (`0.00` → `1.00`)** : Réglage précis dans les paramètres avec aperçu direct sur l'overlay et le panneau du slider (molette, glisser-déposer ou flèches), sauvegardé dans `config.toml`.
+  - **Taille visuelle constante sur tous les écrans (1080p, 1440p, 4K, HiDPI)** : Rendu SDF vectoriel redessiné nativement à l'échelle DPI/résolution de chaque écran, avec adaptation en direct lors du passage d'un écran à un autre.
+  - **Animation de charge** : Éclair vectoriel (`⚡`) et anneau lumineux animé uniquement lorsqu'un appareil est en charge (`0 % CPU` au repos).
+  - **Poignée `⠿ ⚙️` au survol** : Clic pour ouvrir les paramètres, glisser-déposer pour déplacer librement l'overlay, et mode verrouillage *click-through*.
+  - **Raccourci clavier global `Ctrl+Alt+B`** *(Windows)* & **vérificateur de mises à jour intégré** (`WinHttp`).
 
 ### 🇬🇧 In English
-- **Zero-Bloat Footprint**: Pure **Rust** + native Win32 Layered Window with an embedded sub-pixel SDF vector rasterizer. **~2 MB RAM** usage, **0% CPU** at idle, single portable `.exe` (`< 500 KB`).
-- **Triple-Engine Wireless Battery Detection**:
-  1. **Windows PnP (`DEVPKEY_Bluetooth_Battery`)**: Standard Bluetooth Classic (HFP) & BLE devices.
-  2. **Logitech HID++ 2.0 (2.4 GHz Lightspeed / Unifying USB Dongles)**: Direct vendor HID++ queries (`0x1004` Unified Battery, `0x1000` Battery Status, `0x1001` Voltage, `0x1F20` ADC Measurement for headsets like **Logitech G PRO X Wireless**).
-  3. **WinRT BLE GATT Battery Service (`0x180F`)**: Fallback for Bluetooth Low Energy peripherals.
-- **Per-Device Toggle Menu**: Right-click the System Tray icon to individually enable or disable any detected device (including smartphones) from the HUD overlay.
-- **Gamer-Friendly Overlay**: Click-through (`WS_EX_TRANSPARENT`), hidden from `Alt+Tab`, with an optional *"Hide in Fullscreen / Game"* mode and *"Low Battery Only (< 25%)"* mode.
+- **Zero-Bloat Footprint**: Pure **Rust** with an embedded sub-pixel SDF vector rasterizer — **no WebView, Electron, GTK, or Qt**. **~2 MB RAM**, **0% CPU** at idle, single portable binary.
+- **Cross-Platform Native Overlays**:
+  - **Windows 10/11**: Win32 `UpdateLayeredWindow`, per-monitor DPI v2 & resolution scaling, system tray menu, global `Ctrl+Alt+B` toggle, and built-in GitHub update checker.
+  - **Linux**: Native **Wayland (`zwlr_layer_shell_v1`)** for KDE Plasma 6, Hyprland, Sway, Cosmic, Niri, Wayfire & SteamOS/Bazzite desktop, with automatic **X11 (`x11rb` ARGB + `RandR` + `XShape`)** fallback for Xorg / XWayland (`--x11` to force X11).
+- **Broad Multi-Brand Wireless Support**: OS Bluetooth (`DEVPKEY_Bluetooth_Battery` / BLE GATT / Linux `power_supply` & UPower), **Apple AirPods & Beats** (L/R/Case), **Samsung Galaxy Buds** RFCOMM (L/R/Case), **Logitech HID++ 2.0**, **SteelSeries** headsets & Aerox/Prime/Rival wireless mice, **Corsair**, **HyperX**, **Razer**, and **Sony DualSense / DualShock 4**.
+- **Live Opacity Slider (`0.00`–`1.00`) & HiDPI Scaling**: Consistent visual size across 1080p, 1440p, ultrawide, and 4K monitors, with real-time opacity adjustment and hover breakdown (`G / D / B`) for earbuds.
 
 ---
 
 ## 🖥️ Usage / Utilisation
 
-1. **Lancer l'overlay** : Double-clique sur `bluepill.exe`. Une petite pilule translucide s'affiche en haut à droite de l'écran, ainsi qu'une icône **BluePill** dans la zone de notification (System Tray).
-2. **Déplacer l'overlay à la souris (et d'un écran à l'autre)** :
-   - Passe simplement ta souris sur la pilule (elle s'illumine d'un fin contour bleu) et **clique-glisse (clic gauche maintenu)** pour la déplacer librement où tu veux sur ton écran ou vers un second/troisième écran !
-3. **Ouvrir le menu rapide directement depuis l'overlay** :
-   - Clique sur le petit bouton **`⋮`** à droite de la pilule (ou fais un **clic droit** n'importe où sur la pilule, ou sur l'icône du System Tray) pour ouvrir le menu rapide :
-     - **Activer / Désactiver des appareils** : Dans **`── Périphériques (Cliquer pour activer/désactiver) ──`**, coche ou décoche individuellement n'importe quel appareil (🎧 Casque, 🎮 Manette, 🖱️ Souris, ⌨️ Clavier, 📱 Téléphone).
-     - **🖥️ Changer d'écran** : Bascule instantanément l'overlay sur n'importe lequel de tes écrans (`Écran 1 (Principal)`, `Écran 2`, etc.).
-     - **📐 Position / Coin de l'écran** : Place l'overlay dans l'un des 4 coins de l'écran actif, ou garde ta position libre.
-     - **🔒 Verrouiller (Click-through / Mode Jeu)** : Active cette option si tu veux que la pilule ignore totalement la souris et laisse passer les clics à travers elle pendant un jeu.
-4. **Outil de diagnostic CLI** :
+### Windows
+1. **Lancer l'overlay** : Double-clique sur `bluepill.exe`. Une pilule translucide s'affiche en haut à droite ainsi qu'une icône **BluePill** dans la zone de notification (System Tray).
+2. **Déplacer & régler** : Survole la pilule pour faire apparaître la petite poignée **`⠿ ⚙️`** en bas :
+   - **Glisser-déposer** : déplace librement la pilule sur n'importe quel écran (la taille s'adapte automatiquement à la résolution/DPI de l'écran).
+   - **Cliquer** (ou clic droit sur l'icône System Tray) : ouvre le menu persistant (activer/désactiver chaque appareil, changer d'écran, choisir un coin, **🎚️ Opacité `0.00..1.00`**, mode jeu/plein écran, verrouillage *click-through*, démarrage automatique, vérification des mises à jour).
+3. **Diagnostic CLI** :
    ```powershell
    .\bluepill.exe --diag
    ```
-   Affiche dans le terminal tous les périphériques sans-fil/Bluetooth détectés, leur niveau de batterie, leur statut de connexion et le protocole utilisé.
+   Affiche directement dans PowerShell/CMD tous les périphériques détectés et la trace détaillée des sondes HID / BLE / RFCOMM.
+
+### Linux (Wayland `wlr-layer-shell` & X11)
+1. **Lancer l'overlay** : `./bluepill-linux-x64` (détecte automatiquement Wayland `wlr-layer-shell` et bascule sur X11 sinon ; `--x11` force X11).
+2. **Réglages** : Fais un **clic droit** sur la pilule (ou clique sur la poignée **`⠿ ⚙️`**) pour ouvrir le panneau dark-glass intégré (slider d'opacité `0.00..1.00`, choix du coin, affichage `%`, appareils hors-ligne, actualisation, quitter).
+   - La configuration est enregistrée dans `~/.config/bluepill/config.toml`.
+   - Sur X11, tu peux aussi glisser-déposer la pilule librement d'un écran à l'autre.
+3. **Diagnostic CLI** :
+   ```bash
+   ./bluepill-linux-x64 --diag
+   ```
 
 ---
 
 ## 🛠️ Build from Source / Compiler depuis les sources
 
 ### Prérequis
-- Windows 10 ou Windows 11
+- Windows 10/11 ou Linux x64
 - [Rust (`rustup`)](https://rustup.rs/)
 
 ### Compilation Release optimisée
-```powershell
+```bash
 git clone https://github.com/NicolasDebeurme/BluePill.git
 cd BluePill
+cargo test
 cargo build --release
 ```
-L'exécutable portable se trouvera dans `target/release/bluepill.exe`.
+L'exécutable portable se trouve dans `target/release/bluepill.exe` (Windows) ou `target/release/bluepill` (Linux).
 
 ---
 
@@ -82,20 +100,34 @@ L'exécutable portable se trouvera dans `target/release/bluepill.exe`.
 ```text
 BluePill/
 ├── Cargo.toml
+├── CHANGELOG.md
+├── packaging/linux/
+│   └── 99-bluepill.rules    # udev rules for non-root /dev/hidraw* access on Linux
 ├── src/
-│   ├── main.rs          # Entry point & --diag CLI mode
-│   ├── config.rs        # Lightweight config.toml & Windows Startup registry
-│   ├── tray.rs          # In-memory Tray Icon & Per-Device Context Menu
+│   ├── main.rs              # Entry point & --diag CLI mode (with AttachConsole on Windows)
+│   ├── config.rs            # config.toml & autostart (Windows Registry / Linux XDG .desktop)
+│   ├── tray.rs              # Windows HICON tray, per-monitor DPI/resolution & popup menu
+│   ├── updater.rs           # Windows native WinHttp GitHub Releases update checker
 │   ├── bt/
-│   │   ├── mod.rs       # Unified wireless device aggregator & smart classifier
-│   │   ├── pnp.rs       # Windows SetupAPI DEVPKEY_Bluetooth_Battery scanner
-│   │   ├── hidpp.rs     # Logitech HID++ 2.0 (Lightspeed 2.4GHz dongles & PRO X Headset)
-│   │   └── ble.rs       # WinRT BLE GATT Battery Service (0x180F) fallback
+│   │   ├── mod.rs           # Unified device aggregator, EarbudBattery (G/D/B) & classifier
+│   │   ├── hidio.rs         # Cross-platform HID I/O (Win32 Overlapped + Linux hidraw/rdesc)
+│   │   ├── hidpp.rs         # Logitech HID++ 2.0 (Lightspeed / Unifying / Bolt, parallel slots)
+│   │   ├── hid_brands.rs    # SteelSeries (headsets + mice), Corsair, HyperX, Razer, Sony
+│   │   ├── galaxy_buds.rs   # Samsung Galaxy Buds RFCOMM/SPP (WinRT + Linux AF_BLUETOOTH)
+│   │   ├── airpods.rs       # Windows passive BLE watcher for Apple AirPods & Beats
+│   │   ├── pnp.rs           # Windows SetupAPI DEVPKEY_Bluetooth_Battery scanner
+│   │   ├── ble.rs           # Windows WinRT BLE GATT Battery Service (0x180F) fallback
+│   │   └── linux_power.rs   # Linux /sys/class/power_supply/* + UPower (BlueZ) scanner
 │   └── ui/
-│       ├── mod.rs       # Win32 Layered Window, click-through & event loop
-│       └── renderer.rs  # Pure-Rust sub-pixel SDF vector graphics engine
+│       ├── mod.rs           # OS frontend dispatcher
+│       ├── renderer.rs      # Pure-Rust DPI-scaled SDF vector engine (pill, tooltip, slider)
+│       ├── windows.rs       # Windows UpdateLayeredWindow overlay, tooltip & opacity slider
+│       └── linux/
+│           ├── mod.rs       # Linux shared state & Wayland -> X11 auto-fallback
+│           ├── wayland.rs   # Native Wayland zwlr_layer_shell_v1 + memfd SHM backend
+│           └── x11.rs       # Native X11 x11rb (32-bit ARGB, RandR, XShape) backend
 └── .github/workflows/
-    └── release.yml      # Automated GitHub Actions release pipeline
+    └── release.yml          # Automated Windows + Linux builds & changelog GitHub Releases
 ```
 
 ## 📜 License
