@@ -15,6 +15,24 @@ const REQ_TIMEOUT_MS: u64 = 600;
 const HIDPP_LONG: u8 = 0x11;
 const HIDPP_SHORT: u8 = 0x10;
 
+/// Logitech Centurion protocol constants (PRO X 2 LIGHTSPEED 046d:0af7 and newer headsets
+/// using 64-byte Report ID 0x51 frames on vendor UsagePage 0xFFA0 instead of HID++ 0x10/0x11).
+const CENTURION_USAGE_PAGE: u16 = 0xFFA0;
+const CENTURION_REPORT_ID: u8 = 0x51;
+const CENTURION_TIMEOUT_MS: u64 = 800;
+const CENTURION_BATTERY_REQ: [u8; 10] = [
+    CENTURION_REPORT_ID, 0x08, 0x00, 0x03, 0x1A, 0x00, 0x03, 0x00, 0x04, 0x0A,
+];
+const CENTURION_KIND_ACK: u8 = 0x03;
+const CENTURION_KIND_POWER: u8 = 0x05;
+const CENTURION_KIND_BATTERY: u8 = 0x0B;
+const CENTURION_BATTERY_TAG_IDX: usize = 8;
+const CENTURION_BATTERY_TAG_VAL: u8 = 0x04;
+const CENTURION_BATTERY_LEVEL_IDX: usize = 10;
+const CENTURION_BATTERY_STATE_IDX: usize = 12;
+const CENTURION_STATE_CHARGING: u8 = 0x02;
+const CENTURION_STATE_FULL: u8 = 0x03;
+
 struct SlotResult {
     dev_idx: u8,
     name: Option<String>,
@@ -22,6 +40,15 @@ struct SlotResult {
     percent: u8,
     charging: bool,
     connected: bool,
+    source: &'static str,
+}
+
+enum CenturionProbe {
+    Battery(SlotResult),
+    /// Interface accepted Report 0x51, but headset did not answer with a battery frame (likely off)
+    NoResponse,
+    /// Interface rejected Report 0x51 write (not a Centurion 0x51 collection)
+    WriteFailed,
 }
 
 enum SlotProbe {
@@ -50,8 +77,9 @@ struct HidppConn<'a> {
     in_len: usize,
 }
 
-/// Scans Logitech HID++ 2.0 wireless devices:
-/// - Direct Lightspeed headsets (PRO X Wireless, G733, G535, G935) via dev_idx 0xFF
+/// Scans Logitech wireless devices over USB HID:
+/// - Direct Lightspeed headsets (PRO X Wireless, G733, G535, G935) via HID++ 2.0 dev_idx 0xFF
+/// - Newer Centurion headsets (PRO X 2 LIGHTSPEED 046d:0af7, etc.) via Report ID 0x51 (0xFFA0)
 /// - Multi-device Unifying / Bolt / Lightspeed receivers (slots 0x01..=0x06) for mice & keyboards
 pub fn scan_hidpp_devices() -> Vec<WirelessDevice> {
     scan(false).0
@@ -83,10 +111,13 @@ fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
         let handles: Vec<_> = candidates
             .iter()
             .map(|iface| {
+                let usage_page = iface.usage_page;
                 let out_len = iface.out_len;
                 let in_len = iface.in_len;
                 let has_ids = iface.has_report_ids;
-                s.spawn(move || probe_interface(&iface.path, out_len, in_len, has_ids, verbose))
+                s.spawn(move || {
+                    probe_interface(&iface.path, usage_page, out_len, in_len, has_ids, verbose)
+                })
             })
             .collect();
         handles
@@ -143,7 +174,7 @@ fn scan(verbose: bool) -> (Vec<WirelessDevice>, Vec<String>) {
                     is_charging: slot.charging,
                     is_connected: slot.connected,
                     details: None,
-                    source: "Logitech HID++ 2.0",
+                    source: slot.source,
                 },
             );
         }
@@ -176,14 +207,17 @@ fn extract_vid_pid(low_path: &str) -> Option<String> {
 
 fn probe_interface(
     path: &str,
+    usage_page: u16,
     out_len: usize,
     in_len: usize,
     has_report_ids: bool,
     verbose: bool,
 ) -> (Vec<SlotResult>, Vec<String>) {
     let mut log = Vec::new();
+    let is_centurion_candidate = out_len == 64 && in_len == 64;
 
     // 1. Direct device index 0xFF (PRO X Wireless, G733, wired/direct mice)
+    //    & Logitech Centurion 0x51 headsets (PRO X 2 LIGHTSPEED on UsagePage 0xFFA0)
     {
         let Some(dev) = HidDevice::open_rw(path, has_report_ids) else {
             if verbose {
@@ -191,6 +225,17 @@ fn probe_interface(
             }
             return (Vec::new(), log);
         };
+
+        // Centurion headsets (e.g. PRO X 2 LIGHTSPEED 046d:0af7) expose UsagePage 0xFFA0 with
+        // 64-byte Report ID 0x51 frames and reject standard HID++ Report ID 0x11.
+        if usage_page == CENTURION_USAGE_PAGE && is_centurion_candidate {
+            match probe_centurion(&dev, out_len, in_len, verbose, &mut log) {
+                CenturionProbe::Battery(r) => return (vec![r], log),
+                CenturionProbe::NoResponse => return (Vec::new(), log),
+                CenturionProbe::WriteFailed => {}
+            }
+        }
+
         let conn = HidppConn {
             dev: &dev,
             out_len: out_len.max(20),
@@ -198,7 +243,17 @@ fn probe_interface(
         };
         match probe_slot(&conn, 0xFF, verbose, &mut log) {
             SlotProbe::Battery(r) => return (vec![r], log),
-            SlotProbe::WriteFailed => return (Vec::new(), log),
+            SlotProbe::WriteFailed => {
+                // Fallback to Centurion 0x51 on any 64-byte vendor collection that rejects 0x11
+                if usage_page != CENTURION_USAGE_PAGE && is_centurion_candidate {
+                    if let CenturionProbe::Battery(r) =
+                        probe_centurion(&dev, out_len, in_len, verbose, &mut log)
+                    {
+                        return (vec![r], log);
+                    }
+                }
+                return (Vec::new(), log);
+            }
             // Fall through on NoBattery too: some receivers answer HID++ 2.0 on 0xFF for
             // dongle management while paired mice/headsets live on slots 0x01..=0x06.
             SlotProbe::NoBattery | SlotProbe::Hidpp10Error | SlotProbe::NoResponse => {}
@@ -369,6 +424,22 @@ fn probe_slot(conn: &HidppConn<'_>, dev_idx: u8, verbose: bool, log: &mut Vec<St
         }
     }
 
+    // 5. Feature 0x0104: Centurion Battery SoC (newer Logitech headsets exposing HID++ 2.0)
+    if battery.is_none() {
+        if let Ok(Some(feat_idx)) = feature_index(conn, dev_idx, 0x0104) {
+            if let Resp::Ok(resp) = hidpp_request(conn, dev_idx, feat_idx, 0x00, &[0, 0, 0]) {
+                let soc = resp[4];
+                let status = resp[6];
+                trace!("0x0104 Centurion Battery: {}%, status 0x{:02X}", soc, status);
+                if soc <= 100 {
+                    let charge_complete = status == CENTURION_STATE_FULL;
+                    let charging = status == CENTURION_STATE_CHARGING;
+                    battery = Some((if charge_complete { 100 } else { soc }, charging, true));
+                }
+            }
+        }
+    }
+
     let Some((percent, charging, connected)) = battery else {
         trace!("HID++ 2.0 device without supported battery feature");
         return SlotProbe::NoBattery;
@@ -400,6 +471,7 @@ fn probe_slot(conn: &HidppConn<'_>, dev_idx: u8, verbose: bool, log: &mut Vec<St
         percent,
         charging,
         connected,
+        source: "Logitech HID++ 2.0",
     })
 }
 
@@ -566,4 +638,133 @@ fn interpolate_mv_table(mv: u16, table: &[(u16, u8)]) -> u8 {
         }
     }
     50
+}
+
+fn probe_centurion(
+    dev: &HidDevice,
+    out_len: usize,
+    in_len: usize,
+    verbose: bool,
+    log: &mut Vec<String>,
+) -> CenturionProbe {
+    let mut out_buf = vec![0u8; out_len.max(64)];
+    out_buf[..CENTURION_BATTERY_REQ.len()].copy_from_slice(&CENTURION_BATTERY_REQ);
+    if !dev.write(&out_buf, CENTURION_TIMEOUT_MS as u32) {
+        if verbose {
+            log.push("[centurion] write 0x51 rejected by interface".into());
+        }
+        return CenturionProbe::WriteFailed;
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(CENTURION_TIMEOUT_MS);
+    let mut in_buf = vec![0u8; in_len.max(64)];
+    for _ in 0..32 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        in_buf.fill(0);
+        let Some(read) = dev.read(&mut in_buf, remaining.as_millis().max(1) as u32) else {
+            break;
+        };
+        if verbose {
+            let hex: Vec<String> = in_buf[..read.min(16)]
+                .iter()
+                .map(|b| format!("{:02X}", b))
+                .collect();
+            log.push(format!("[centurion] rx {}", hex.join(" ")));
+        }
+        if read < 2 || in_buf[0] != CENTURION_REPORT_ID {
+            continue;
+        }
+        if in_buf[1] == CENTURION_KIND_ACK || in_buf[1] == CENTURION_KIND_POWER {
+            continue;
+        }
+        if let Some((percent, charging)) = parse_centurion_battery_frame(&in_buf[..read]) {
+            if verbose {
+                log.push(format!(
+                    "[centurion] battery: {}%, charging={}, state=0x{:02X}",
+                    percent, charging, in_buf[CENTURION_BATTERY_STATE_IDX]
+                ));
+            }
+            return CenturionProbe::Battery(SlotResult {
+                dev_idx: 0xFF,
+                name: None,
+                kind: Some(DeviceKind::Headset),
+                percent,
+                charging,
+                connected: true,
+                source: "Logitech Centurion",
+            });
+        }
+    }
+
+    if verbose {
+        log.push(format!(
+            "[centurion] no battery frame within {} ms (headset off or asleep?)",
+            CENTURION_TIMEOUT_MS
+        ));
+    }
+    CenturionProbe::NoResponse
+}
+
+/// Parses a 64-byte Logitech Centurion Report 0x51 battery reply, e.g.:
+/// `51 0B 00 03 10 00 06 00 04 0A <pct> <pct2> <state> ...`
+fn parse_centurion_battery_frame(buf: &[u8]) -> Option<(u8, bool)> {
+    if buf.len() <= CENTURION_BATTERY_STATE_IDX {
+        return None;
+    }
+    if buf[0] != CENTURION_REPORT_ID
+        || buf[1] < CENTURION_KIND_BATTERY
+        || buf[3] != 0x03
+        || buf[6] < 0x06
+        || buf[7] != 0x00
+        || buf[CENTURION_BATTERY_TAG_IDX] != CENTURION_BATTERY_TAG_VAL
+    {
+        return None;
+    }
+    let raw_pct = buf[CENTURION_BATTERY_LEVEL_IDX];
+    if raw_pct > 100 {
+        return None;
+    }
+    let state = buf[CENTURION_BATTERY_STATE_IDX];
+    let charge_complete = state == CENTURION_STATE_FULL;
+    let charging = state == CENTURION_STATE_CHARGING;
+    let pct = if charge_complete { 100 } else { raw_pct };
+    Some((pct, charging))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_centurion_battery_frame;
+
+    #[test]
+    fn parses_pro_x_2_centurion_battery_frames() {
+        // Real PRO X 2 LIGHTSPEED (046d:0af7) discharging frame: 50% (0x32)
+        let mut frame = [0u8; 64];
+        frame[..13].copy_from_slice(&[
+            0x51, 0x0B, 0x00, 0x03, 0x10, 0x00, 0x06, 0x00, 0x04, 0x0A, 0x32, 0x32, 0x00,
+        ]);
+        assert_eq!(parse_centurion_battery_frame(&frame), Some((50, false)));
+
+        // Actively charging at 74%
+        frame[10] = 74;
+        frame[12] = 0x02;
+        assert_eq!(parse_centurion_battery_frame(&frame), Some((74, true)));
+
+        // Charge complete (full)
+        frame[10] = 99;
+        frame[12] = 0x03;
+        assert_eq!(parse_centurion_battery_frame(&frame), Some((100, false)));
+
+        // Dongle ACK frame must be ignored
+        let mut ack = [0u8; 64];
+        ack[..5].copy_from_slice(&[0x51, 0x03, 0x00, 0x03, 0x1A]);
+        assert_eq!(parse_centurion_battery_frame(&ack), None);
+
+        // Invalid percentage (> 100) must be rejected
+        frame[10] = 101;
+        frame[12] = 0x00;
+        assert_eq!(parse_centurion_battery_frame(&frame), None);
+    }
 }

@@ -2,6 +2,12 @@
 
 All notable changes to **BluePill** will be documented in this file.
 
+## [0.4.1] - 2026-12-03
+
+### Added
+- **Logitech PRO X 2 LIGHTSPEED & protocole Centurion (`0x51`)** : support natif des nouveaux casques sans fil Logitech utilisant le protocole propriétaire Centurion (trames 64 octets sur Report ID `0x51` / `UsagePage 0xFFA0`, dont le PRO X 2 LIGHTSPEED `046d:0af7`), avec lecture du pourcentage et de l'état de charge sous Windows et Linux, ainsi que la feature `0x0104` (`CENTURION_BATTERY_SOC`) en fallback HID++ 2.0.
+- **Diagnostic Centurion (`--diag`)** : affichage de la trace hexadécimale des trames `0x51` reçues pour faciliter le débogage des casques Logitech récents.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

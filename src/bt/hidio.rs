@@ -675,4 +675,20 @@ mod tests {
         assert_eq!(parsed.out_len, 65);
         assert!(!parsed.has_report_ids);
     }
+
+    #[test]
+    fn parses_logitech_centurion_0x51_descriptor() {
+        // Usage Page (0xFFA0), Usage (0x01), Collection (Application),
+        // Report ID (0x51), Report Size (8), Report Count (63), Input, Output, End Collection
+        let desc = [
+            0x06, 0xA0, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x51, 0x75, 0x08, 0x95, 0x3F, 0x81,
+            0x00, 0x91, 0x00, 0xC0,
+        ];
+        let parsed = parse_hid_report_descriptor(&desc);
+        assert_eq!(parsed.usage_page, 0xFFA0);
+        assert_eq!(parsed.usage, 0x0001);
+        assert_eq!(parsed.in_len, 64);
+        assert_eq!(parsed.out_len, 64);
+        assert!(parsed.has_report_ids);
+    }
 }

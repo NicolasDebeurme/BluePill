@@ -402,6 +402,10 @@ mod tests {
             DeviceKind::Headset
         );
         assert_eq!(
+            DeviceKind::from_name_and_category("PRO X 2 LIGHTSPEED", ""),
+            DeviceKind::Headset
+        );
+        assert_eq!(
             DeviceKind::from_name_and_category("AirPods Pro", ""),
             DeviceKind::Headset
         );
