@@ -4,6 +4,7 @@
 //! 2. Automatically falls back to X11 (`x11rb`) on Xorg or Wayland compositors without
 //!    `zwlr_layer_shell_v1` (e.g. GNOME via XWayland).
 
+pub mod gnome;
 mod wayland;
 mod x11;
 
@@ -178,10 +179,24 @@ pub fn run_overlay_app() {
         match wayland::run() {
             Ok(()) => return,
             Err(err) => {
-                eprintln!(
-                    "BluePill: Wayland layer-shell unavailable ({}), falling back to X11...",
-                    err
-                );
+                if gnome::is_gnome_desktop() {
+                    gnome::auto_setup_on_gnome_launch();
+                    if gnome::is_extension_enabled() {
+                        println!(
+                            "BluePill: extension GNOME native active (lancez avec --x11 pour forcer la fenêtre XWayland)."
+                        );
+                        return;
+                    }
+                    eprintln!(
+                        "BluePill: en attente de reconnexion GNOME pour l'extension native ({}), bascule temporaire sur XWayland...",
+                        err
+                    );
+                } else {
+                    eprintln!(
+                        "BluePill: Wayland layer-shell unavailable ({}), falling back to X11...",
+                        err
+                    );
+                }
             }
         }
     }

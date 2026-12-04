@@ -6,14 +6,15 @@
 
 - **Windows x64** : **[Télécharger `bluepill.exe`](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/bluepill.exe)** — Un seul fichier portable (~525 KB), aucune installation requise.
   - *(Note Windows SmartScreen : comme le binaire open-source n'est pas signé par un certificat payant, Windows Defender peut afficher un avertissement au premier lancement. Clique sur **« Informations complémentaires » → « Exécuter quand même »**. Le binaire est compilé publiquement par GitHub Actions depuis ce code source.)*
-- **Linux x64 (Wayland `wlr-layer-shell` + X11)** : **[Télécharger `bluepill-linux-x64`](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/bluepill-linux-x64)** + **[`99-bluepill.rules`](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/99-bluepill.rules)**
+- **Linux x64 (GNOME, Wayland `wlr-layer-shell`, X11)** : **[Télécharger `bluepill-linux-x64`](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/bluepill-linux-x64)**
   ```bash
   chmod +x bluepill-linux-x64
-  # Optionnel : accès non-root aux dongles USB 2.4 GHz (/dev/hidraw*)
-  sudo cp 99-bluepill.rules /etc/udev/rules.d/
-  sudo udevadm control --reload-rules && sudo udevadm trigger
+  # Sur Fedora / Ubuntu (GNOME) : installe tout seul l'extension native + les règles USB
+  ./bluepill-linux-x64 --install-gnome
+  # Sur KDE Plasma, Hyprland, Sway, X11 (Linux Mint, XFCE...) :
   ./bluepill-linux-x64
   ```
+  - *(Note [`99-bluepill.rules`](https://github.com/NicolasDebeurme/BluePill/releases/latest/download/99-bluepill.rules) : ce fichier donne l'accès non-root aux dongles USB 2.4 GHz `/dev/hidraw*` — Logitech, SteelSeries, Corsair, HyperX, Razer, Sony. Sur GNOME, `--install-gnome` l'installe automatiquement via une fenêtre de mot de passe ; pour les appareils Bluetooth classiques, il n'est même pas nécessaire.)*
 - 📜 Voir l'historique complet des versions dans **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
@@ -47,7 +48,10 @@
 - **Zero-Bloat Footprint**: Pure **Rust** with an embedded sub-pixel SDF vector rasterizer — **no WebView, Electron, GTK, or Qt**. **~2 MB RAM**, **0% CPU** at idle, single portable binary.
 - **Cross-Platform Native Overlays**:
   - **Windows 10/11**: Win32 `UpdateLayeredWindow`, per-monitor DPI v2 & resolution scaling, system tray menu, global `Ctrl+Alt+B` toggle, and built-in GitHub update checker.
-  - **Linux**: Native **Wayland (`zwlr_layer_shell_v1`)** for KDE Plasma 6, Hyprland, Sway, Cosmic, Niri, Wayfire & SteamOS/Bazzite desktop, with automatic **X11 (`x11rb` ARGB + `RandR` + `XShape`)** fallback for Xorg / XWayland (`--x11` to force X11).
+  - **Linux**:
+    - **GNOME (Fedora, Ubuntu, Debian)** : Native **GNOME Shell 45+ extension** (Top Bar indicator + toggleable floating pill overlay, installed in one step via `./bluepill-linux-x64 --install-gnome` or auto-installed on launch).
+    - **Wayland (`zwlr_layer_shell_v1`)**: KDE Plasma 6, Hyprland, Sway, Cosmic, Niri, Wayfire & SteamOS/Bazzite desktop.
+    - **X11 (`x11rb` ARGB + `RandR` + `XShape`)**: Xorg desktops & fallback (`--x11` to force X11).
 - **Broad Multi-Brand Wireless Support**: OS Bluetooth (`DEVPKEY_Bluetooth_Battery` / BLE GATT / Linux `power_supply` & UPower), **Apple AirPods & Beats** (L/R/Case), **Samsung Galaxy Buds** RFCOMM (L/R/Case), **Logitech HID++ 2.0**, **SteelSeries** headsets & Aerox/Prime/Rival wireless mice, **Corsair**, **HyperX**, **Razer**, and **Sony DualSense / DualShock 4**.
 - **Live Opacity Slider (`0.00`–`1.00`) & HiDPI Scaling**: Consistent visual size across 1080p, 1440p, ultrawide, and 4K monitors, with real-time opacity adjustment and hover breakdown (`G / D / B`) for earbuds.
 
@@ -66,12 +70,16 @@
    ```
    Affiche directement dans PowerShell/CMD tous les périphériques détectés et la trace détaillée des sondes HID / BLE / RFCOMM.
 
-### Linux (Wayland `wlr-layer-shell` & X11)
-1. **Lancer l'overlay** : `./bluepill-linux-x64` (détecte automatiquement Wayland `wlr-layer-shell` et bascule sur X11 sinon ; `--x11` force X11).
-2. **Réglages** : Fais un **clic droit** sur la pilule (ou clique sur la poignée **`⠿ ⚙️`**) pour ouvrir le panneau dark-glass intégré (slider d'opacité `0.00..1.00`, choix du coin, affichage `%`, appareils hors-ligne, actualisation, quitter).
+### Linux (GNOME, Wayland `wlr-layer-shell` & X11)
+1. **Sur GNOME (Fedora Workstation, Ubuntu...)** :
+   - Lance `./bluepill-linux-x64 --install-gnome` (ou simplement `./bluepill-linux-x64`).
+   - L'exécutable installe le binaire dans `~/.local/bin/bluepill`, l'extension native dans `~/.local/share/gnome-shell/extensions/bluepill@bluepill.app/` et propose d'installer les règles USB `99-bluepill.rules`.
+   - **Déconnecte-toi / reconnecte-toi une fois** à ta session GNOME Wayland : tu obtiens l'indicateur natif dans la barre supérieure **et** la pilule flottante en overlay (activables/désactivables indépendamment dans le menu de l'icône).
+2. **Sur KDE Plasma, Hyprland, Sway, X11** : `./bluepill-linux-x64` (détecte automatiquement Wayland `wlr-layer-shell` et bascule sur X11 sinon ; `--x11` force X11).
+3. **Réglages** : Fais un **clic droit** sur la pilule (ou clique sur la poignée **`⠿ ⚙️`** ou l'indicateur GNOME) pour ouvrir le panneau de réglages (opacité `0.00..1.00`, choix du coin, affichage `%`, appareils hors-ligne, actualisation).
    - La configuration est enregistrée dans `~/.config/bluepill/config.toml`.
-   - Sur X11, tu peux aussi glisser-déposer la pilule librement d'un écran à l'autre.
-3. **Diagnostic CLI** :
+   - Sur GNOME et X11, tu peux aussi glisser-déposer la pilule librement à l'écran.
+4. **Diagnostic CLI** :
    ```bash
    ./bluepill-linux-x64 --diag
    ```

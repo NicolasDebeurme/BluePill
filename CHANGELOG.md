@@ -2,6 +2,18 @@
 
 All notable changes to **BluePill** will be documented in this file.
 
+## [0.5.0] - 2026-12-04
+
+### Added
+- **Intégration native GNOME Shell 45+ (Fedora, Ubuntu, Debian)** :
+  - Nouvelle extension GNOME Shell (`packaging/linux/gnome-extension/bluepill@bluepill.app/`) combinant un **indicateur natif dans la barre supérieure** (`PanelMenu.Button` avec menu déroulant détaillé `G / D / B`) et la **pilule flottante en overlay** rendue directement dans le shell GNOME (`Main.layoutManager.addChrome`, toujours au-dessus des fenêtres Wayland, glisser-déposer, tooltip au survol et slider d'opacité).
+  - **Installation en 1 commande (`--install-gnome`) & auto-installation sous GNOME Wayland** : l'extension et `99-bluepill.rules` sont embarqués directement dans `bluepill-linux-x64` (`~/.local/bin/bluepill`, activation automatique et installation des règles `udev` via `pkexec`).
+  - **Nouveau mode CLI `--json`** (ainsi que `--set`, `--toggle-device`, `--uninstall-gnome`, `--help`) pour alimenter l'extension à **0 % CPU au repos** sans dépendance supplémentaire.
+
+### Fixed
+- **Lien `99-bluepill.rules` (404) dans GitHub Releases** : correction du workflow `.github/workflows/release.yml` pour publier directement `99-bluepill.rules` à la racine des assets de release.
+- **Backend X11 / XWayland (`x11.rs`)** : configuration de la taille/position et rendu initial avant `map_window`, ajout de `WM_CLASS`, `StackMode::ABOVE` et `_NET_WM_STATE_SKIP_TASKBAR`/`PAGER`.
+
 ## [0.4.1] - 2026-12-03
 
 ### Added

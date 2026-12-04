@@ -1,0 +1,74 @@
+/* BluePill GNOME Shell Extension Styles */
+
+.bluepill-panel-box {
+    spacing: 6px;
+    padding: 0 4px;
+}
+
+.bluepill-panel-chip {
+    spacing: 4px;
+    padding: 2px 6px;
+    border-radius: 10px;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.bluepill-panel-icon {
+    font-size: 12px;
+}
+
+.bluepill-panel-pct {
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.bluepill-pct-high {
+    color: #34d399;
+}
+
+.bluepill-pct-mid {
+    color: #fbbf24;
+}
+
+.bluepill-pct-low {
+    color: #f87171;
+}
+
+.bluepill-pct-off {
+    color: #94a3b8;
+}
+
+.bluepill-pct-chg {
+    color: #38bdf8;
+}
+
+.bluepill-tooltip {
+    background-color: rgba(15, 18, 26, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    padding: 7px 10px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.bluepill-tooltip-title {
+    color: #f8fafc;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.bluepill-tooltip-sub {
+    color: #cbd5e1;
+    font-size: 11px;
+    margin-top: 3px;
+}
+
+.bluepill-menu-dev-sub {
+    color: #94a3b8;
+    font-size: 11px;
+}
+
+.bluepill-slider-label {
+    font-size: 12px;
+    color: #cbd5e1;
+    margin-right: 10px;
+    min-width: 72px;
+}

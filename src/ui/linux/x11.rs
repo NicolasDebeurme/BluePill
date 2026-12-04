@@ -12,7 +12,8 @@ use x11rb::protocol::randr::ConnectionExt as RandrExt;
 use x11rb::protocol::shape::{self, ConnectionExt as ShapeExt};
 use x11rb::protocol::xproto::{
     AtomEnum, ClipOrdering, ColormapAlloc, ConfigureWindowAux, ConnectionExt, CreateGCAux,
-    CreateWindowAux, EventMask, ImageFormat, PropMode, Rectangle, VisualClass, Window, WindowClass,
+    CreateWindowAux, EventMask, ImageFormat, PropMode, Rectangle, StackMode, VisualClass, Window,
+    WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -117,20 +118,32 @@ fn create_argb_window(
     )
     .map_err(|e| e.to_string())?;
 
-    // Hint window managers: dock/overlay, always on top, visible on all workspaces
-    if let (Ok(wt), Ok(dock), Ok(st), Ok(above), Ok(sticky)) = (
+    let _ = conn.change_property8(
+        PropMode::REPLACE,
+        win,
+        AtomEnum::WM_CLASS,
+        AtomEnum::STRING,
+        b"bluepill\0BluePill\0",
+    );
+
+    // Hint window managers: dock/overlay, always on top, visible on all workspaces, skip taskbar
+    if let (Ok(wt), Ok(dock), Ok(st), Ok(above), Ok(sticky), Ok(skip_tb), Ok(skip_pg)) = (
         conn.intern_atom(false, b"_NET_WM_WINDOW_TYPE"),
         conn.intern_atom(false, b"_NET_WM_WINDOW_TYPE_DOCK"),
         conn.intern_atom(false, b"_NET_WM_STATE"),
         conn.intern_atom(false, b"_NET_WM_STATE_ABOVE"),
         conn.intern_atom(false, b"_NET_WM_STATE_STICKY"),
+        conn.intern_atom(false, b"_NET_WM_STATE_SKIP_TASKBAR"),
+        conn.intern_atom(false, b"_NET_WM_STATE_SKIP_PAGER"),
     ) {
-        if let (Ok(wt), Ok(dock), Ok(st), Ok(above), Ok(sticky)) = (
+        if let (Ok(wt), Ok(dock), Ok(st), Ok(above), Ok(sticky), Ok(skip_tb), Ok(skip_pg)) = (
             wt.reply(),
             dock.reply(),
             st.reply(),
             above.reply(),
             sticky.reply(),
+            skip_tb.reply(),
+            skip_pg.reply(),
         ) {
             let _ = conn.change_property32(
                 PropMode::REPLACE,
@@ -144,7 +157,7 @@ fn create_argb_window(
                 win,
                 st.atom,
                 AtomEnum::ATOM,
-                &[above.atom, sticky.atom],
+                &[above.atom, sticky.atom, skip_tb.atom, skip_pg.atom],
             );
         }
     }
@@ -267,8 +280,6 @@ pub fn run() -> Result<(), String> {
         menu_events,
     )?;
 
-    let _ = conn.map_window(win_pill);
-
     let mut pill_x = 0i32;
     let mut pill_y = 0i32;
     let mut pill_w = 44i32;
@@ -276,6 +287,7 @@ pub fn run() -> Result<(), String> {
     let mut drag_start_root = (0i32, 0i32);
     let mut drag_start_win = (0i32, 0i32);
     let mut has_dragged = false;
+    let mut pill_mapped = false;
     let mut tip_mapped = false;
     let mut menu_mapped = false;
 
@@ -328,7 +340,8 @@ pub fn run() -> Result<(), String> {
                     .x(pill_x)
                     .y(pill_y)
                     .width(pill_w as u32)
-                    .height(pill_h as u32),
+                    .height(pill_h as u32)
+                    .stack_mode(StackMode::ABOVE),
             );
             if state.config.lock_clickthrough {
                 let _ = conn.shape_rectangles(
@@ -356,6 +369,10 @@ pub fn run() -> Result<(), String> {
                     0,
                     &[rect],
                 );
+            }
+            if !pill_mapped {
+                let _ = conn.map_window(win_pill);
+                pill_mapped = true;
             }
             blit_canvas(&conn, win_pill, gc_pill, depth, &canvas);
         }

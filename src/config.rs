@@ -39,6 +39,8 @@ pub struct AppConfig {
     pub show_disconnected: bool,
     pub lock_clickthrough: bool,
     pub opacity: f32,
+    pub gnome_top_bar: bool,
+    pub gnome_floating_pill: bool,
     pub disabled_devices: HashSet<String>,
 }
 
@@ -56,6 +58,8 @@ impl Default for AppConfig {
             show_disconnected: true,
             lock_clickthrough: false,
             opacity: 0.78,
+            gnome_top_bar: true,
+            gnome_floating_pill: true,
             disabled_devices: HashSet::new(),
         }
     }
@@ -109,73 +113,84 @@ impl AppConfig {
             };
             let key = k.trim();
             let val = v.trim().trim_matches('"');
-
-            match key {
-                "visible" => cfg.visible = val == "true",
-                "position" => {
-                    cfg.position = match val {
-                        "TopLeft" => OverlayPosition::TopLeft,
-                        "BottomRight" => OverlayPosition::BottomRight,
-                        "BottomLeft" => OverlayPosition::BottomLeft,
-                        "Custom" => OverlayPosition::Custom,
-                        _ => OverlayPosition::TopRight,
-                    }
-                }
-                "monitor_index" => {
-                    if let Ok(idx) = val.parse::<usize>() {
-                        cfg.monitor_index = idx;
-                    }
-                }
-                "custom_x" => {
-                    if let Ok(x) = val.parse::<i32>() {
-                        cfg.custom_x = x;
-                    }
-                }
-                "custom_y" => {
-                    if let Ok(y) = val.parse::<i32>() {
-                        cfg.custom_y = y;
-                    }
-                }
-                "display_mode" => {
-                    cfg.display_mode = match val {
-                        "HideFullscreen" => DisplayMode::HideFullscreen,
-                        "LowBatteryOnly" => DisplayMode::LowBatteryOnly,
-                        _ => DisplayMode::Always,
-                    }
-                }
-                "show_percentage" => cfg.show_percentage = val == "true",
-                "show_disconnected" => cfg.show_disconnected = val != "false",
-                "lock_clickthrough" => cfg.lock_clickthrough = val == "true",
-                "opacity" => {
-                    if let Ok(op) = val.parse::<f32>() {
-                        if op.is_finite() {
-                            cfg.opacity = op.clamp(0.0, 1.0);
-                        }
-                    }
-                }
-                "disabled_devices" => {
-                    cfg.disabled_devices.clear();
-                    for item in val.split('|') {
-                        let trimmed = item.trim();
-                        if !trimmed.is_empty() {
-                            cfg.disabled_devices.insert(trimmed.to_string());
-                        }
-                    }
-                }
-                _ => {}
-            }
+            cfg.apply_kv(key, val);
         }
         cfg
     }
 
-    pub fn save(&self) {
-        let pos_str = match self.position {
+    /// Applies a single `key = value` configuration update. Returns `true` if recognized.
+    pub fn apply_kv(&mut self, key: &str, val: &str) -> bool {
+        match key {
+            "visible" => self.visible = val == "true",
+            "position" => {
+                self.position = match val {
+                    "TopLeft" => OverlayPosition::TopLeft,
+                    "BottomRight" => OverlayPosition::BottomRight,
+                    "BottomLeft" => OverlayPosition::BottomLeft,
+                    "Custom" => OverlayPosition::Custom,
+                    _ => OverlayPosition::TopRight,
+                }
+            }
+            "monitor_index" => {
+                if let Ok(idx) = val.parse::<usize>() {
+                    self.monitor_index = idx;
+                }
+            }
+            "custom_x" => {
+                if let Ok(x) = val.parse::<i32>() {
+                    self.custom_x = x;
+                }
+            }
+            "custom_y" => {
+                if let Ok(y) = val.parse::<i32>() {
+                    self.custom_y = y;
+                }
+            }
+            "display_mode" => {
+                self.display_mode = match val {
+                    "HideFullscreen" => DisplayMode::HideFullscreen,
+                    "LowBatteryOnly" => DisplayMode::LowBatteryOnly,
+                    _ => DisplayMode::Always,
+                }
+            }
+            "show_percentage" => self.show_percentage = val == "true",
+            "show_disconnected" => self.show_disconnected = val != "false",
+            "lock_clickthrough" => self.lock_clickthrough = val == "true",
+            "opacity" => {
+                if let Ok(op) = val.parse::<f32>() {
+                    if op.is_finite() {
+                        self.opacity = op.clamp(0.0, 1.0);
+                    }
+                }
+            }
+            "gnome_top_bar" => self.gnome_top_bar = val != "false",
+            "gnome_floating_pill" => self.gnome_floating_pill = val != "false",
+            "disabled_devices" => {
+                self.disabled_devices.clear();
+                for item in val.split('|') {
+                    let trimmed = item.trim();
+                    if !trimmed.is_empty() {
+                        self.disabled_devices.insert(trimmed.to_string());
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn position_str(&self) -> &'static str {
+        match self.position {
             OverlayPosition::TopRight => "TopRight",
             OverlayPosition::TopLeft => "TopLeft",
             OverlayPosition::BottomRight => "BottomRight",
             OverlayPosition::BottomLeft => "BottomLeft",
             OverlayPosition::Custom => "Custom",
-        };
+        }
+    }
+
+    pub fn save(&self) {
+        let pos_str = self.position_str();
         let mode_str = match self.display_mode {
             DisplayMode::Always => "Always",
             DisplayMode::HideFullscreen => "HideFullscreen",
@@ -197,6 +212,8 @@ impl AppConfig {
              show_disconnected = {}\n\
              lock_clickthrough = {}\n\
              opacity = {:.2}\n\
+             gnome_top_bar = {}\n\
+             gnome_floating_pill = {}\n\
              disabled_devices = \"{}\"\n",
             self.visible,
             pos_str,
@@ -208,6 +225,8 @@ impl AppConfig {
             self.show_disconnected,
             self.lock_clickthrough,
             self.opacity.clamp(0.0, 1.0),
+            self.gnome_top_bar,
+            self.gnome_floating_pill,
             disabled_joined
         );
 

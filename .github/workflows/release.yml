@@ -71,7 +71,8 @@ jobs:
       - name: Stage Linux binary & check size
         run: |
           cp target/x86_64-unknown-linux-gnu/release/bluepill bluepill-linux-x64
-          ls -lh bluepill-linux-x64
+          cp packaging/linux/99-bluepill.rules 99-bluepill.rules
+          ls -lh bluepill-linux-x64 99-bluepill.rules
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
@@ -79,7 +80,7 @@ jobs:
           name: bluepill-linux-x64
           path: |
             bluepill-linux-x64
-            packaging/linux/99-bluepill.rules
+            99-bluepill.rules
 
   release:
     name: Publish GitHub Release
