@@ -1,87 +1,115 @@
+#[cfg(windows)]
 use std::ffi::c_void;
+#[cfg(target_os = "linux")]
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+#[cfg(windows)]
 use std::thread;
 
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
     WINHTTP_FLAG_SECURE,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::ShellExecuteW;
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_YESNO,
     SW_SHOWNORMAL,
 };
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const LATEST_API_URL: &str = "https://api.github.com/repos/NicolasDebeurme/BluePill/releases/latest";
+#[cfg(windows)]
 const RELEASES_PAGE_URL: &str = "https://github.com/NicolasDebeurme/BluePill/releases/latest";
+#[cfg(target_os = "linux")]
+const LINUX_BINARY_URL: &str =
+    "https://github.com/NicolasDebeurme/BluePill/releases/latest/download/bluepill-linux-x64";
 
+#[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Checks GitHub Releases API in a background thread (zero UI freeze, zero external crates).
+#[cfg(windows)]
 pub fn check_for_updates_async() {
     thread::spawn(|| {
-        match fetch_latest_release_tag() {
-            Ok(latest_tag) => {
-                let clean_latest = latest_tag.trim_start_matches(['v', 'V']);
-                if is_newer_version(clean_latest, CURRENT_VERSION) {
-                    let msg = format!(
-                        "Une nouvelle version de BluePill ({}) est disponible !\n\n\
-                         Version installée : v{}\n\
-                         Dernière version : {}\n\n\
-                         Voulez-vous ouvrir la page de téléchargement GitHub ?",
-                        latest_tag, CURRENT_VERSION, latest_tag
-                    );
-                    let title = "BluePill — Mise à jour disponible";
-                    let res = unsafe {
-                        MessageBoxW(
-                            HWND::default(),
-                            PCWSTR(to_wide(&msg).as_ptr()),
-                            PCWSTR(to_wide(title).as_ptr()),
-                            MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND,
-                        )
-                    };
-                    if res == IDYES {
-                        open_url(RELEASES_PAGE_URL);
-                    }
-                } else {
-                    let msg = format!(
-                        "BluePill est déjà à jour ! (v{})\n\nDernière release GitHub : {}",
-                        CURRENT_VERSION, latest_tag
-                    );
-                    let title = "BluePill — À jour";
-                    unsafe {
-                        let _ = MessageBoxW(
-                            HWND::default(),
-                            PCWSTR(to_wide(&msg).as_ptr()),
-                            PCWSTR(to_wide(title).as_ptr()),
-                            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
-                        );
-                    }
-                }
-            }
-            Err(err) => {
+        check_for_updates_windows();
+    });
+}
+
+#[cfg(windows)]
+pub fn check_for_updates_windows() {
+    match fetch_latest_release_tag() {
+        Ok(latest_tag) => {
+            let clean_latest = latest_tag.trim_start_matches(['v', 'V']);
+            if is_newer_version(clean_latest, CURRENT_VERSION) {
                 let msg = format!(
-                    "Impossible de vérifier les mises à jour sur GitHub.\n\nDétail : {}",
-                    err
+                    "Une nouvelle version de BluePill ({}) est disponible !\n\n\
+                     Version installée : v{}\n\
+                     Dernière version : {}\n\n\
+                     Voulez-vous ouvrir la page de téléchargement GitHub ?",
+                    latest_tag, CURRENT_VERSION, latest_tag
                 );
-                let title = "BluePill — Vérification des mises à jour";
+                let title = "BluePill — Mise à jour disponible";
+                let res = unsafe {
+                    MessageBoxW(
+                        HWND::default(),
+                        PCWSTR(to_wide(&msg).as_ptr()),
+                        PCWSTR(to_wide(title).as_ptr()),
+                        MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND,
+                    )
+                };
+                if res == IDYES {
+                    open_url(RELEASES_PAGE_URL);
+                }
+            } else {
+                let msg = format!(
+                    "BluePill est déjà à jour ! (v{})\n\nDernière release GitHub : {}",
+                    CURRENT_VERSION, latest_tag
+                );
+                let title = "BluePill — À jour";
                 unsafe {
                     let _ = MessageBoxW(
                         HWND::default(),
                         PCWSTR(to_wide(&msg).as_ptr()),
                         PCWSTR(to_wide(title).as_ptr()),
-                        MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+                        MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
                     );
                 }
             }
         }
-    });
+        Err(err) => {
+            let msg = format!(
+                "Impossible de vérifier les mises à jour sur GitHub.\n\nDétail : {}",
+                err
+            );
+            let title = "BluePill — Vérification des mises à jour";
+            unsafe {
+                let _ = MessageBoxW(
+                    HWND::default(),
+                    PCWSTR(to_wide(&msg).as_ptr()),
+                    PCWSTR(to_wide(title).as_ptr()),
+                    MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+                );
+            }
+        }
+    }
 }
 
+#[cfg(windows)]
 fn open_url(url: &str) {
     unsafe {
         let op = to_wide("open");
@@ -97,7 +125,7 @@ fn open_url(url: &str) {
     }
 }
 
-fn parse_semver(v: &str) -> (u32, u32, u32) {
+pub fn parse_semver(v: &str) -> (u32, u32, u32) {
     let clean = v.trim_start_matches(['v', 'V']);
     let mut parts = clean.split('.');
     let major = parts
@@ -115,10 +143,11 @@ fn parse_semver(v: &str) -> (u32, u32, u32) {
     (major, minor, patch)
 }
 
-fn is_newer_version(latest: &str, current: &str) -> bool {
+pub fn is_newer_version(latest: &str, current: &str) -> bool {
     parse_semver(latest) > parse_semver(current)
 }
 
+#[cfg(windows)]
 fn fetch_latest_release_tag() -> Result<String, String> {
     unsafe {
         let ua = to_wide(&format!("BluePill/{}", CURRENT_VERSION));
@@ -200,13 +229,155 @@ fn fetch_latest_release_tag() -> Result<String, String> {
         let _ = WinHttpCloseHandle(h_connect);
         let _ = WinHttpCloseHandle(h_session);
 
+        let _ = LATEST_API_URL;
         let text = String::from_utf8_lossy(&body);
         extract_json_string_field(&text, "tag_name")
             .ok_or_else(|| "Aucune release trouvée sur GitHub pour le moment.".to_string())
     }
 }
 
-fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
+#[cfg(target_os = "linux")]
+fn http_get_text(url: &str) -> Result<String, String> {
+    let ua = format!("BluePill/{}", CURRENT_VERSION);
+    if let Ok(out) = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "15",
+            "-A",
+            &ua,
+            "-H",
+            "Accept: application/vnd.github+json",
+            url,
+        ])
+        .output()
+    {
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+    }
+
+    if let Ok(out) = Command::new("wget")
+        .args([
+            "-qO-",
+            "--timeout=15",
+            "--header=Accept: application/vnd.github+json",
+            url,
+        ])
+        .output()
+    {
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+        }
+    }
+
+    Err("curl / wget indisponible ou erreur réseau".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn http_download_file(url: &str, dest: &Path) -> Result<(), String> {
+    let ua = format!("BluePill/{}", CURRENT_VERSION);
+    let dest_str = dest.to_string_lossy();
+    if let Ok(status) = Command::new("curl")
+        .args(["-fsSL", "--max-time", "60", "-A", &ua, "-o", &dest_str, url])
+        .status()
+    {
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    if let Ok(status) = Command::new("wget")
+        .args(["-q", "--timeout=60", "-O", &dest_str, url])
+        .status()
+    {
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    Err("échec du téléchargement via curl / wget".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_update_target() -> Result<PathBuf, String> {
+    if crate::ui::linux_gnome::is_extension_installed() {
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                let bin_dir = PathBuf::from(trimmed).join(".local").join("bin");
+                fs::create_dir_all(&bin_dir)
+                    .map_err(|e| format!("create ~/.local/bin: {}", e))?;
+                return Ok(bin_dir.join("bluepill"));
+            }
+        }
+    }
+    std::env::current_exe().map_err(|e| format!("current_exe: {}", e))
+}
+
+#[cfg(target_os = "linux")]
+pub fn run_linux_update(quiet_notify: bool) -> Result<String, String> {
+    let body = http_get_text(LATEST_API_URL)?;
+    let latest_tag = extract_json_string_field(&body, "tag_name")
+        .ok_or_else(|| "Aucune release trouvée sur GitHub.".to_string())?;
+    let clean_latest = latest_tag.trim_start_matches(['v', 'V']);
+
+    if !is_newer_version(clean_latest, CURRENT_VERSION) {
+        let msg = format!("BluePill est déjà à jour (v{}).", CURRENT_VERSION);
+        if quiet_notify {
+            crate::ui::linux_gnome::notify_desktop("BluePill — À jour", &msg);
+        }
+        return Ok(msg);
+    }
+
+    let target = resolve_linux_update_target()?;
+    let parent = target.parent().ok_or("dossier cible invalide")?;
+    let tmp_path = parent.join(".bluepill.update.tmp");
+
+    let dl_res = http_download_file(LINUX_BINARY_URL, &tmp_path);
+    if let Err(err) = dl_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    // Verify ELF header and reasonable binary size before replacing the active binary
+    let header_ok = fs::read(&tmp_path)
+        .map(|bytes| bytes.len() > 100_000 && bytes.starts_with(b"\x7fELF"))
+        .unwrap_or(false);
+    if !header_ok {
+        let _ = fs::remove_file(&tmp_path);
+        return Err("le fichier téléchargé n'est pas un binaire Linux valide".to_string());
+    }
+
+    if let Ok(mut perms) = fs::metadata(&tmp_path).map(|m| m.permissions()) {
+        perms.set_mode(0o755);
+        let _ = fs::set_permissions(&tmp_path, perms);
+    }
+
+    fs::rename(&tmp_path, &target).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("remplacement de {} : {}", target.display(), e)
+    })?;
+
+    if crate::ui::linux_gnome::is_extension_installed() {
+        let _ = Command::new(&target)
+            .args(["--install-gnome", "--no-udev"])
+            .status();
+    }
+
+    let msg = format!(
+        "BluePill mis à jour : v{} → {} ({})",
+        CURRENT_VERSION,
+        latest_tag,
+        target.display()
+    );
+    if quiet_notify {
+        crate::ui::linux_gnome::notify_desktop("BluePill mis à jour", &msg);
+    }
+    Ok(msg)
+}
+
+pub fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
     let needle = format!("\"{}\"", key);
     let idx = json.find(&needle)?;
     let after_key = &json[idx + needle.len()..];
@@ -215,4 +386,26 @@ fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
     let rest = after_colon.strip_prefix('"')?;
     let end = rest.find('"')?;
     Some(rest[..end].to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_works() {
+        assert!(is_newer_version("v0.5.2", "0.5.1"));
+        assert!(is_newer_version("0.6.0", "0.5.9"));
+        assert!(!is_newer_version("0.5.1", "0.5.1"));
+        assert!(!is_newer_version("0.4.9", "0.5.1"));
+    }
+
+    #[test]
+    fn extracts_tag_name_from_github_json() {
+        let sample = r#"{"url":"https://api.github.com","tag_name": "v0.5.2","draft":false}"#;
+        assert_eq!(
+            extract_json_string_field(sample, "tag_name").as_deref(),
+            Some("v0.5.2")
+        );
+    }
 }

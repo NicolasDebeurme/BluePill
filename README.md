@@ -79,9 +79,10 @@
 3. **Réglages** : Fais un **clic droit** sur la pilule (ou clique sur la poignée **`⠿ ⚙️`** ou l'indicateur GNOME) pour ouvrir le panneau de réglages (opacité `0.00..1.00`, choix du coin, affichage `%`, appareils hors-ligne, actualisation).
    - La configuration est enregistrée dans `~/.config/bluepill/config.toml`.
    - Sur GNOME et X11, tu peux aussi glisser-déposer la pilule librement à l'écran.
-4. **Diagnostic CLI** :
+4. **Mise à jour & Diagnostic CLI** :
    ```bash
-   ./bluepill-linux-x64 --diag
+   ~/.local/bin/bluepill --update   # Télécharge et installe la dernière version
+   ./bluepill-linux-x64 --diag      # Diagnostic détaillé
    ```
 
 ---

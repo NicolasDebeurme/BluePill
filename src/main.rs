@@ -5,7 +5,6 @@ pub mod config;
 #[cfg(windows)]
 pub mod tray;
 pub mod ui;
-#[cfg(windows)]
 pub mod updater;
 
 use std::env;
@@ -81,10 +80,34 @@ fn main() {
         return;
     }
 
+    if args.iter().any(|a| a == "--update") {
+        attach_parent_console();
+        #[cfg(target_os = "linux")]
+        {
+            let notify = args.iter().any(|a| a == "--notify");
+            match updater::run_linux_update(notify) {
+                Ok(msg) => println!("{}", msg),
+                Err(err) => {
+                    eprintln!("BluePill: échec de la mise à jour ({})", err);
+                    if notify {
+                        ui::linux_gnome::notify_desktop("BluePill — Erreur de mise à jour", &err);
+                    }
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            updater::check_for_updates_windows();
+        }
+        return;
+    }
+
     #[cfg(target_os = "linux")]
     {
         if args.iter().any(|a| a == "--install-gnome") {
-            run_install_gnome();
+            let install_udev = !args.iter().any(|a| a == "--no-udev");
+            run_install_gnome(install_udev);
             return;
         }
         if args.iter().any(|a| a == "--uninstall-gnome") {
@@ -109,6 +132,7 @@ fn print_help() {
          Options:\n\
            --diag, -d            Diagnostic détaillé des périphériques détectés\n\
            --json                Sortie JSON des batteries et de la config\n\
+           --update              Vérifie et installe la dernière version depuis GitHub\n\
            --install-gnome       (Linux) Installe l'extension native GNOME + règles udev\n\
            --uninstall-gnome     (Linux) Désinstalle l'extension native GNOME\n\
            --x11                 (Linux) Force le backend X11 / XWayland\n\
@@ -117,8 +141,8 @@ fn print_help() {
 }
 
 #[cfg(target_os = "linux")]
-fn run_install_gnome() {
-    match ui::linux_gnome::install_gnome_extension(true) {
+fn run_install_gnome(install_udev: bool) {
+    match ui::linux_gnome::install_gnome_extension(install_udev) {
         Ok(outcome) => {
             println!("=========================================================");
             println!(" BluePill — Installation GNOME terminée");

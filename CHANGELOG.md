@@ -2,6 +2,12 @@
 
 All notable changes to **BluePill** will be documented in this file.
 
+## [0.5.2] - 2026-12-04
+
+### Added
+- **Mise à jour automatique Linux (`--update`)** : vérifie la dernière release GitHub, télécharge le nouveau binaire (`curl`/`wget`, vérification d'en-tête ELF), remplace `~/.local/bin/bluepill` et met à jour l'extension GNOME si elle est installée.
+- **Bouton « Mettre à jour BluePill »** directement dans le menu déroulant de l'extension GNOME (avec notification desktop).
+
 ## [0.5.1] - 2026-12-04
 
 ### Fixed

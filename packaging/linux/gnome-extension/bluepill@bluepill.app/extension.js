@@ -803,6 +803,12 @@ export default class BluePillExtension extends Extension {
         const refreshItem = new PopupMenu.PopupMenuItem('Actualiser maintenant');
         refreshItem.connect('activate', () => this._refreshNow());
         menu.addMenuItem(refreshItem);
+
+        const updateItem = new PopupMenu.PopupMenuItem('Mettre à jour BluePill');
+        updateItem.connect('activate', () => {
+            this._runBinary(['--update', '--notify'], () => this._refreshNow());
+        });
+        menu.addMenuItem(updateItem);
     }
 
     _saveConfigPairs(pairs) {
