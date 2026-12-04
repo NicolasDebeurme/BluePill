@@ -377,11 +377,14 @@ export default class BluePillExtension extends Extension {
 
     _createTooltip() {
         this._tooltip = new St.BoxLayout({
-            vertical: true,
             style_class: 'bluepill-tooltip',
             reactive: false,
             visible: false,
         });
+        if ('orientation' in this._tooltip)
+            this._tooltip.orientation = Clutter.Orientation.VERTICAL;
+        else
+            this._tooltip.vertical = true;
         this._tipTitle = new St.Label({ style_class: 'bluepill-tooltip-title' });
         this._tipSub = new St.Label({ style_class: 'bluepill-tooltip-sub' });
         this._tooltip.add_child(this._tipTitle);

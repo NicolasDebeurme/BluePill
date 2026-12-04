@@ -2,6 +2,11 @@
 
 All notable changes to **BluePill** will be documented in this file.
 
+## [0.5.1] - 2026-12-04
+
+### Fixed
+- **Compatibilité GNOME 51 / 52 (Fedora)** : ajout de `"51"` et `"52"` dans `shell-version` (`metadata.json`) et remplacement de la propriété `St.BoxLayout.vertical` (supprimée dans GNOME Shell 51) par `orientation = Clutter.Orientation.VERTICAL` (avec repli automatique pour GNOME 45–47).
+
 ## [0.5.0] - 2026-12-04
 
 ### Added
