@@ -2,6 +2,13 @@
 
 All notable changes to **BluePill** will be documented in this file.
 
+## [0.5.3] - 2026-12-07
+
+### Added
+- **Auto-mise à jour complète multi-plateformes (`--update` + menus)** :
+  - **Windows** : `bluepill.exe --update` et le bouton *Vérifier les mises à jour* du System Tray téléchargent désormais directement le nouveau `bluepill.exe` via `WinHttp`, valident l'en-tête PE (`MZ` / `PE`), remplacent l'exécutable en place (`bluepill.exe` → `.old` nettoyé automatiquement au redémarrage) et relancent l'overlay automatiquement depuis le menu Tray.
+  - **Linux (Wayland `wlr-layer-shell` & X11)** : ajout du bouton **`METTRE A JOUR`** dans le panneau de réglages dark-glass (en plus de GNOME et du CLI `--update`).
+
 ## [0.5.2] - 2026-12-04
 
 ### Added

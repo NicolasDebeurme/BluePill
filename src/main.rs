@@ -24,6 +24,7 @@ fn attach_parent_console() {
 }
 
 fn main() {
+    updater::cleanup_old_update_artifact();
     let args: Vec<String> = env::args().collect();
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -98,7 +99,14 @@ fn main() {
         }
         #[cfg(windows)]
         {
-            updater::check_for_updates_windows();
+            let relaunch = args.iter().any(|a| a == "--relaunch");
+            match updater::run_windows_update(relaunch, false) {
+                Ok(msg) => println!("{}", msg),
+                Err(err) => {
+                    eprintln!("BluePill: échec de la mise à jour ({})", err);
+                    std::process::exit(1);
+                }
+            }
         }
         return;
     }

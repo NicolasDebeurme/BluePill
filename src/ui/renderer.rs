@@ -1110,7 +1110,7 @@ pub mod linux_menu {
     use crate::config::{AppConfig, OverlayPosition};
 
     pub const MENU_W: i32 = 228;
-    pub const MENU_H: i32 = 204;
+    pub const MENU_H: i32 = 230;
     const TRACK_X0: f32 = 20.0;
     const TRACK_X1: f32 = 208.0;
     const SLIDER_Y0: f32 = 16.0;
@@ -1123,6 +1123,7 @@ pub mod linux_menu {
         TogglePercent,
         ToggleDisconnected,
         Refresh,
+        Update,
         Quit,
         None,
     }
@@ -1149,7 +1150,8 @@ pub mod linux_menu {
             (92.0, 116.0, MenuHit::TogglePercent),
             (118.0, 142.0, MenuHit::ToggleDisconnected),
             (144.0, 168.0, MenuHit::Refresh),
-            (170.0, 194.0, MenuHit::Quit),
+            (170.0, 194.0, MenuHit::Update),
+            (196.0, 220.0, MenuHit::Quit),
         ];
         for (y0, y1, action) in rows {
             if ly >= y0 && ly <= y1 {
@@ -1271,7 +1273,7 @@ pub mod linux_menu {
             "HORS-LIGNE: OFF"
         };
 
-        let items: [(f32, &str, Rgba); 5] = [
+        let items: [(f32, &str, Rgba); 6] = [
             (72.0, pos_lbl, Rgba::new(226, 232, 240, 235)),
             (
                 98.0,
@@ -1292,7 +1294,8 @@ pub mod linux_menu {
                 },
             ),
             (150.0, "ACTUALISER", Rgba::new(56, 189, 248, 245)),
-            (176.0, "QUITTER", Rgba::new(248, 113, 113, 245)),
+            (176.0, "METTRE A JOUR", Rgba::new(52, 211, 153, 245)),
+            (202.0, "QUITTER", Rgba::new(248, 113, 113, 245)),
         ];
 
         for (y, text, col) in items {

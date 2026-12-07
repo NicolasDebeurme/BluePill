@@ -64,11 +64,12 @@
 2. **Déplacer & régler** : Survole la pilule pour faire apparaître la petite poignée **`⠿ ⚙️`** en bas :
    - **Glisser-déposer** : déplace librement la pilule sur n'importe quel écran (la taille s'adapte automatiquement à la résolution/DPI de l'écran).
    - **Cliquer** (ou clic droit sur l'icône System Tray) : ouvre le menu persistant (activer/désactiver chaque appareil, changer d'écran, choisir un coin, **🎚️ Opacité `0.00..1.00`**, mode jeu/plein écran, verrouillage *click-through*, démarrage automatique, vérification des mises à jour).
-3. **Diagnostic CLI** :
+3. **Mise à jour & Diagnostic CLI** :
    ```powershell
-   .\bluepill.exe --diag
+   .\bluepill.exe --update   # Télécharge et remplace bluepill.exe automatiquement
+   .\bluepill.exe --diag     # Affiche les périphériques détectés et la trace HID / BLE / RFCOMM
    ```
-   Affiche directement dans PowerShell/CMD tous les périphériques détectés et la trace détaillée des sondes HID / BLE / RFCOMM.
+   *(Le bouton **Vérifier les mises à jour** du System Tray télécharge, remplace et relance aussi l'overlay automatiquement.)*
 
 ### Linux (GNOME, Wayland `wlr-layer-shell` & X11)
 1. **Sur GNOME (Fedora Workstation, Ubuntu...)** :
@@ -76,7 +77,7 @@
    - L'exécutable installe le binaire dans `~/.local/bin/bluepill`, l'extension native dans `~/.local/share/gnome-shell/extensions/bluepill@bluepill.app/` et propose d'installer les règles USB `99-bluepill.rules`.
    - **Déconnecte-toi / reconnecte-toi une fois** à ta session GNOME Wayland : tu obtiens l'indicateur natif dans la barre supérieure **et** la pilule flottante en overlay (activables/désactivables indépendamment dans le menu de l'icône).
 2. **Sur KDE Plasma, Hyprland, Sway, X11** : `./bluepill-linux-x64` (détecte automatiquement Wayland `wlr-layer-shell` et bascule sur X11 sinon ; `--x11` force X11).
-3. **Réglages** : Fais un **clic droit** sur la pilule (ou clique sur la poignée **`⠿ ⚙️`** ou l'indicateur GNOME) pour ouvrir le panneau de réglages (opacité `0.00..1.00`, choix du coin, affichage `%`, appareils hors-ligne, actualisation).
+3. **Réglages** : Fais un **clic droit** sur la pilule (ou clique sur la poignée **`⠿ ⚙️`** ou l'indicateur GNOME) pour ouvrir le panneau de réglages (opacité `0.00..1.00`, choix du coin, affichage `%`, appareils hors-ligne, actualisation, mise à jour).
    - La configuration est enregistrée dans `~/.config/bluepill/config.toml`.
    - Sur GNOME et X11, tu peux aussi glisser-déposer la pilule librement à l'écran.
 4. **Mise à jour & Diagnostic CLI** :

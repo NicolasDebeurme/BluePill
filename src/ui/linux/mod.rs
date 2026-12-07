@@ -162,6 +162,16 @@ impl LinuxAppState {
                 self.trigger_scan();
                 false
             }
+            MenuHit::Update => {
+                thread::spawn(|| match crate::updater::run_linux_update(true) {
+                    Ok(msg) => println!("{}", msg),
+                    Err(err) => {
+                        eprintln!("BluePill: échec de la mise à jour ({})", err);
+                        gnome::notify_desktop("BluePill — Erreur de mise à jour", &err);
+                    }
+                });
+                false
+            }
             MenuHit::Quit => {
                 self.should_quit = true;
                 false
