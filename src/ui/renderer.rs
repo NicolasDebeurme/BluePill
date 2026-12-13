@@ -1104,6 +1104,596 @@ pub fn render_opacity_slider(opacity: f32, is_dragging: bool, scale: f32) -> Can
     canvas
 }
 
+/// Converts a premultiplied-alpha BGRA canvas into straight-alpha BGRA pixels suitable for Win32
+/// `CreateBitmap` / `CreateIconIndirect`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn canvas_to_straight_bgra(canvas: &Canvas) -> Vec<u32> {
+    canvas
+        .pixels
+        .iter()
+        .map(|&p| {
+            let a = (p >> 24) & 0xFF;
+            if a == 0 {
+                return 0;
+            }
+            if a == 255 {
+                return p;
+            }
+            let r = ((((p >> 16) & 0xFF) * 255 + a / 2) / a).min(255);
+            let g = ((((p >> 8) & 0xFF) * 255 + a / 2) / a).min(255);
+            let b = (((p & 0xFF) * 255 + a / 2) / a).min(255);
+            (a << 24) | (r << 16) | (g << 8) | b
+        })
+        .collect()
+}
+
+/// Renders a crisp HiDPI System Tray icon (`size x size`, typically 32x32):
+/// - With a device: Style A (colored battery ring + vector device glyph + charging bolt) over a
+///   subtle dark circular disc so it stays high-contrast on both dark and light Windows taskbars.
+/// - Without any connected device: vector two-tone BluePill capsule.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn render_tray_icon(device: Option<&WirelessDevice>, size: i32) -> Vec<u32> {
+    let sz = size.max(16);
+    let scale = sz as f32 / 28.0;
+    let mut canvas = Canvas::new_scaled(28, 28, scale);
+    let cx = 14.0;
+    let cy = 14.0;
+
+    if let Some(dev) = device {
+        // Subtle dark circular backing for guaranteed legibility on both light & dark taskbars
+        canvas.fill_circle(cx, cy, 13.0, Rgba::new(15, 19, 28, 225));
+
+        let ring_r = 11.4;
+        // Track ring
+        canvas.stroke_arc(
+            cx,
+            cy,
+            ring_r,
+            2.5,
+            0.0,
+            360.0,
+            Rgba::new(255, 255, 255, 48),
+        );
+
+        let ring_col = if dev.is_charging {
+            Rgba::new(56, 214, 255, 255)
+        } else {
+            battery_color(dev.battery_percent, dev.is_connected)
+        };
+
+        if dev.battery_percent > 0 {
+            let sweep = ((dev.battery_percent.min(100) as f32) / 100.0) * 359.9;
+            canvas.stroke_arc(cx, cy, ring_r, 2.75, 0.0, sweep, ring_col);
+        }
+
+        let icon_col = if dev.is_connected {
+            Rgba::new(244, 247, 252, 255)
+        } else {
+            Rgba::new(148, 163, 184, 180)
+        };
+        draw_device_icon(&mut canvas, dev.kind, cx, cy, icon_col);
+
+        if dev.is_charging {
+            canvas.fill_circle(22.3, 22.3, 5.2, Rgba::new(15, 19, 28, 245));
+            draw_lightning_bolt(&mut canvas, 22.3, 22.3, 0.92, Rgba::new(56, 214, 255, 255));
+        }
+    } else {
+        // Fallback two-tone BluePill capsule icon
+        let pill_x = 2.5;
+        let pill_y = 6.5;
+        let pill_w = 23.0;
+        let pill_h = 15.0;
+        let pill_r = 7.5;
+        canvas.fill_rounded_rect(
+            pill_x,
+            pill_y,
+            pill_w,
+            pill_h,
+            pill_r,
+            Rgba::new(52, 211, 153, 255),
+            None,
+        );
+        // Clip left half to Sky Blue
+        let half_px = canvas.width / 2;
+        for y in 0..canvas.height {
+            for x in 0..half_px {
+                let idx = (y * canvas.width + x) as usize;
+                let p = canvas.pixels[idx];
+                let a = (p >> 24) & 0xFF;
+                if a > 0 {
+                    let pr = (56u32 * a + 127) / 255;
+                    let pg = (189u32 * a + 127) / 255;
+                    let pb = (248u32 * a + 127) / 255;
+                    canvas.pixels[idx] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+                }
+            }
+        }
+    }
+
+    canvas_to_straight_bgra(&canvas)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum TrayFlyoutHit {
+    None,
+    Refresh,
+    Settings,
+    ToggleOverlay,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const FLYOUT_CANVAS_W: i32 = 286;
+#[cfg_attr(not(windows), allow(dead_code))]
+const FLYOUT_HEADER_H: f32 = 34.0;
+#[cfg_attr(not(windows), allow(dead_code))]
+const FLYOUT_FOOTER_H: f32 = 34.0;
+#[cfg_attr(not(windows), allow(dead_code))]
+const FLYOUT_ROW_H: f32 = 42.0;
+#[cfg_attr(not(windows), allow(dead_code))]
+const FLYOUT_ROW_DETAILS_H: f32 = 55.0;
+#[cfg_attr(not(windows), allow(dead_code))]
+const FLYOUT_EMPTY_H: f32 = 42.0;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn flyout_has_earbud_details(dev: &WirelessDevice) -> bool {
+    dev.details
+        .map(|d| d.left.is_some() || d.right.is_some() || d.case.is_some())
+        .unwrap_or(false)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn flyout_logical_height(devices: &[WirelessDevice]) -> f32 {
+    let list_h: f32 = if devices.is_empty() {
+        FLYOUT_EMPTY_H
+    } else {
+        devices
+            .iter()
+            .take(8)
+            .map(|d| {
+                if flyout_has_earbud_details(d) {
+                    FLYOUT_ROW_DETAILS_H
+                } else {
+                    FLYOUT_ROW_H
+                }
+            })
+            .sum()
+    };
+    // 4px top margin + header + list + footer + 4px bottom margin
+    8.0 + FLYOUT_HEADER_H + list_h + FLYOUT_FOOTER_H
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn flyout_hit_test(
+    local_x: i32,
+    local_y: i32,
+    devices: &[WirelessDevice],
+    scale: f32,
+) -> TrayFlyoutHit {
+    let s = scale.clamp(0.5, 4.0);
+    let lx = local_x as f32 / s;
+    let ly = local_y as f32 / s;
+    let ox = 4.0;
+    let oy = 4.0;
+    let panel_w = (FLYOUT_CANVAS_W - 8) as f32;
+    let total_h = flyout_logical_height(devices);
+    let panel_h = total_h - 8.0;
+
+    // Header buttons (right side): Refresh [panel_w - 54..panel_w - 32], Settings [panel_w - 28..panel_w - 6]
+    let btn_y0 = oy + 7.0;
+    let btn_y1 = oy + 27.0;
+    if ly >= btn_y0 && ly <= btn_y1 {
+        let ref_x0 = ox + panel_w - 56.0;
+        let ref_x1 = ox + panel_w - 34.0;
+        let set_x0 = ox + panel_w - 30.0;
+        let set_x1 = ox + panel_w - 8.0;
+        if lx >= ref_x0 && lx <= ref_x1 {
+            return TrayFlyoutHit::Refresh;
+        }
+        if lx >= set_x0 && lx <= set_x1 {
+            return TrayFlyoutHit::Settings;
+        }
+    }
+
+    // Footer overlay toggle pill
+    let footer_y0 = oy + panel_h - FLYOUT_FOOTER_H + 5.0;
+    let footer_y1 = oy + panel_h - 5.0;
+    if ly >= footer_y0 && ly <= footer_y1 && lx >= ox + 10.0 && lx <= ox + panel_w - 10.0 {
+        return TrayFlyoutHit::ToggleOverlay;
+    }
+
+    TrayFlyoutHit::None
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn draw_refresh_icon(canvas: &mut Canvas, cx: f32, cy: f32, color: Rgba) {
+    canvas.stroke_arc(cx, cy, 4.2, 1.35, 35.0, 325.0, color);
+    // Small arrowhead near top-right of the arc
+    canvas.stroke_segment(cx + 1.8, cy - 4.4, cx + 4.3, cy - 2.9, 1.25, color);
+    canvas.stroke_segment(cx + 4.3, cy - 2.9, cx + 2.3, cy - 1.2, 1.25, color);
+}
+
+/// Renders the dark-glass System Tray flyout panel anchored above the Windows taskbar.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn render_tray_flyout(
+    devices: &[WirelessDevice],
+    overlay_visible: bool,
+    hovered: TrayFlyoutHit,
+    scale: f32,
+) -> Canvas {
+    let total_h = flyout_logical_height(devices);
+    let canvas_h = total_h.ceil() as i32;
+    let mut canvas = Canvas::new_scaled(FLYOUT_CANVAS_W, canvas_h, scale);
+
+    let ox = 4.0;
+    let oy = 4.0;
+    let panel_w = (FLYOUT_CANVAS_W - 8) as f32;
+    let panel_h = total_h - 8.0;
+
+    let measure = |s: &str, adv: f32| -> f32 {
+        s.chars()
+            .map(|c| if c == ' ' { adv * 0.65 } else { adv })
+            .sum()
+    };
+
+    // Drop shadow + dark-glass panel
+    canvas.fill_rounded_rect(
+        ox,
+        oy + 2.0,
+        panel_w,
+        panel_h,
+        12.0,
+        Rgba::new(0, 0, 0, 135),
+        None,
+    );
+    canvas.fill_rounded_rect(
+        ox,
+        oy,
+        panel_w,
+        panel_h,
+        12.0,
+        Rgba::new(15, 19, 28, 244),
+        Some((1.0, Rgba::new(255, 255, 255, 42))),
+    );
+
+    // 1. Header: mini BluePill dot + title + active count + Refresh / Settings buttons
+    let hdr_cy = oy + FLYOUT_HEADER_H * 0.5;
+    canvas.fill_rounded_rect(
+        ox + 12.0,
+        hdr_cy - 4.0,
+        7.0,
+        8.0,
+        3.5,
+        Rgba::new(56, 189, 248, 255),
+        None,
+    );
+    canvas.fill_rounded_rect(
+        ox + 17.0,
+        hdr_cy - 4.0,
+        7.0,
+        8.0,
+        3.5,
+        Rgba::new(52, 211, 153, 255),
+        None,
+    );
+    draw_text_scaled(
+        &mut canvas,
+        "BLUEPILL",
+        ox + 30.0,
+        hdr_cy - 3.6,
+        1.15,
+        6.9,
+        Rgba::new(241, 245, 249, 250),
+    );
+
+    let active_count = devices.iter().filter(|d| d.is_connected).count();
+    let badge_txt = format!("{} ACTIF{}", active_count, if active_count > 1 { "S" } else { "" });
+    draw_text_scaled(
+        &mut canvas,
+        &badge_txt,
+        ox + 92.0,
+        hdr_cy - 3.0,
+        0.95,
+        5.8,
+        Rgba::new(148, 163, 184, 215),
+    );
+
+    // Refresh button
+    let ref_x0 = ox + panel_w - 56.0;
+    let btn_y0 = oy + 7.0;
+    let ref_bg = if hovered == TrayFlyoutHit::Refresh {
+        Rgba::new(255, 255, 255, 34)
+    } else {
+        Rgba::new(255, 255, 255, 14)
+    };
+    canvas.fill_rounded_rect(ref_x0, btn_y0, 22.0, 20.0, 6.0, ref_bg, None);
+    draw_refresh_icon(
+        &mut canvas,
+        ref_x0 + 11.0,
+        btn_y0 + 10.0,
+        if hovered == TrayFlyoutHit::Refresh {
+            Rgba::new(56, 214, 255, 255)
+        } else {
+            Rgba::new(203, 213, 225, 235)
+        },
+    );
+
+    // Settings gear button
+    let set_x0 = ox + panel_w - 30.0;
+    let set_bg = if hovered == TrayFlyoutHit::Settings {
+        Rgba::new(255, 255, 255, 34)
+    } else {
+        Rgba::new(255, 255, 255, 14)
+    };
+    canvas.fill_rounded_rect(set_x0, btn_y0, 22.0, 20.0, 6.0, set_bg, None);
+    draw_settings_gear_icon(
+        &mut canvas,
+        set_x0 + 11.0,
+        btn_y0 + 10.0,
+        if hovered == TrayFlyoutHit::Settings {
+            Rgba::new(255, 255, 255, 255)
+        } else {
+            Rgba::new(203, 213, 225, 235)
+        },
+    );
+
+    // Header divider
+    let mut cur_y = oy + FLYOUT_HEADER_H;
+    canvas.stroke_segment(
+        ox + 10.0,
+        cur_y,
+        ox + panel_w - 10.0,
+        cur_y,
+        0.8,
+        Rgba::new(255, 255, 255, 26),
+    );
+
+    // 2. Device rows
+    if devices.is_empty() {
+        let msg = "AUCUN APPAREIL DETECTE";
+        let mw = measure(msg, 6.1);
+        draw_text_scaled(
+            &mut canvas,
+            msg,
+            ox + (panel_w - mw) * 0.5,
+            cur_y + (FLYOUT_EMPTY_H - 7.0) * 0.5,
+            1.02,
+            6.1,
+            Rgba::new(148, 163, 184, 215),
+        );
+        cur_y += FLYOUT_EMPTY_H;
+    } else {
+        for (idx, dev) in devices.iter().take(8).enumerate() {
+            let has_det = flyout_has_earbud_details(dev);
+            let row_h = if has_det {
+                FLYOUT_ROW_DETAILS_H
+            } else {
+                FLYOUT_ROW_H
+            };
+
+            if idx > 0 {
+                canvas.stroke_segment(
+                    ox + 14.0,
+                    cur_y,
+                    ox + panel_w - 14.0,
+                    cur_y,
+                    0.7,
+                    Rgba::new(255, 255, 255, 16),
+                );
+            }
+
+            let ring_cx = ox + 25.0;
+            let ring_cy = cur_y + 21.0;
+            let ring_r = 11.2;
+            let b_col = if dev.is_charging {
+                Rgba::new(56, 214, 255, 255)
+            } else {
+                battery_color(dev.battery_percent, dev.is_connected)
+            };
+            let icon_col = if dev.is_connected {
+                Rgba::new(241, 245, 249, 245)
+            } else {
+                Rgba::new(148, 163, 184, 155)
+            };
+
+            canvas.stroke_arc(
+                ring_cx,
+                ring_cy,
+                ring_r,
+                2.1,
+                0.0,
+                360.0,
+                Rgba::new(255, 255, 255, 28),
+            );
+            if dev.battery_percent > 0 {
+                let sweep = ((dev.battery_percent.min(100) as f32) / 100.0) * 359.9;
+                canvas.stroke_arc(ring_cx, ring_cy, ring_r, 2.25, 0.0, sweep, b_col);
+            }
+            draw_device_icon(&mut canvas, dev.kind, ring_cx, ring_cy, icon_col);
+            if dev.is_charging {
+                canvas.fill_circle(
+                    ring_cx + 8.4,
+                    ring_cy - 8.4,
+                    4.4,
+                    Rgba::new(15, 19, 28, 240),
+                );
+                draw_lightning_bolt(
+                    &mut canvas,
+                    ring_cx + 8.4,
+                    ring_cy - 8.4,
+                    0.78,
+                    Rgba::new(56, 214, 255, 255),
+                );
+            }
+
+            // Device name (trimmed cleanly)
+            let short_name: String = dev
+                .name
+                .chars()
+                .take(22)
+                .collect::<String>()
+                .trim()
+                .to_string();
+            let name_x = ox + 46.0;
+            let name_y = cur_y + 9.0;
+            let name_col = if dev.is_connected {
+                Rgba::new(236, 242, 249, 248)
+            } else {
+                Rgba::new(148, 163, 184, 180)
+            };
+            draw_text_scaled(&mut canvas, &short_name, name_x, name_y, 1.08, 6.5, name_col);
+
+            // Right-aligned percentage (+ lightning bolt when charging)
+            let pct_txt = if !dev.is_connected && dev.battery_percent == 0 {
+                "OFF".to_string()
+            } else {
+                format!("{}%", dev.battery_percent)
+            };
+            let pct_adv = 6.8;
+            let pct_w = measure(&pct_txt, pct_adv);
+            let bolt_space = if dev.is_charging { 10.5 } else { 0.0 };
+            let pct_x = ox + panel_w - 12.0 - bolt_space - pct_w;
+            draw_text_scaled(&mut canvas, &pct_txt, pct_x, name_y - 0.3, 1.15, pct_adv, b_col);
+            if dev.is_charging {
+                draw_lightning_bolt(
+                    &mut canvas,
+                    ox + panel_w - 15.5,
+                    name_y + 3.5,
+                    0.88,
+                    Rgba::new(56, 214, 255, 255),
+                );
+            }
+
+            // Sleek horizontal progress bar under device name
+            let bar_x = name_x;
+            let bar_y = cur_y + 25.0;
+            let bar_w = panel_w - (bar_x - ox) - 12.0;
+            let bar_h = 4.2;
+            canvas.fill_rounded_rect(
+                bar_x,
+                bar_y,
+                bar_w,
+                bar_h,
+                bar_h * 0.5,
+                Rgba::new(255, 255, 255, 26),
+                None,
+            );
+            let fill_w = (bar_w * (dev.battery_percent.min(100) as f32 / 100.0)).max(0.0);
+            if fill_w > 1.0 {
+                canvas.fill_rounded_rect(
+                    bar_x,
+                    bar_y,
+                    fill_w.max(bar_h),
+                    bar_h,
+                    bar_h * 0.5,
+                    b_col,
+                    None,
+                );
+            }
+
+            // Optional G / D / B earbud breakdown line
+            if has_det {
+                if let Some(det) = dev.details {
+                    let mut sub_items: Vec<(&'static str, u8, bool)> = Vec::new();
+                    if let Some(l) = det.left {
+                        sub_items.push(("G:", l, det.left_charging));
+                    }
+                    if let Some(r) = det.right {
+                        sub_items.push(("D:", r, det.right_charging));
+                    }
+                    if let Some(c) = det.case {
+                        sub_items.push(("B:", c, det.case_charging));
+                    }
+                    let sub_step = 0.95;
+                    let sub_adv = 5.7;
+                    let sub_y = cur_y + 36.5;
+                    let sub_cy = sub_y + 3.2;
+                    let mut sx = name_x;
+                    let lbl_col = Rgba::new(148, 163, 184, 225);
+                    for (si, (lbl, pct, chg)) in sub_items.iter().enumerate() {
+                        if si > 0 {
+                            sx += 10.0;
+                        }
+                        draw_text_scaled(&mut canvas, lbl, sx, sub_y, sub_step, sub_adv, lbl_col);
+                        sx += measure(lbl, sub_adv);
+                        let pstr = format!("{}%", pct);
+                        let scol = if *chg {
+                            Rgba::new(56, 214, 255, 255)
+                        } else {
+                            battery_color(*pct, true)
+                        };
+                        draw_text_scaled(&mut canvas, &pstr, sx, sub_y, sub_step, sub_adv, scol);
+                        sx += measure(&pstr, sub_adv);
+                        if *chg {
+                            draw_lightning_bolt(
+                                &mut canvas,
+                                sx + 4.0,
+                                sub_cy,
+                                0.72,
+                                Rgba::new(56, 214, 255, 255),
+                            );
+                            sx += 9.0;
+                        }
+                    }
+                }
+            }
+
+            cur_y += row_h;
+        }
+    }
+
+    // Footer divider
+    canvas.stroke_segment(
+        ox + 10.0,
+        cur_y,
+        ox + panel_w - 10.0,
+        cur_y,
+        0.8,
+        Rgba::new(255, 255, 255, 26),
+    );
+
+    // 3. Footer quick toggle: Overlay Floating ON / OFF
+    let foot_x = ox + 10.0;
+    let foot_y = cur_y + 5.0;
+    let foot_w = panel_w - 20.0;
+    let foot_h = FLYOUT_FOOTER_H - 10.0;
+    let foot_bg = if hovered == TrayFlyoutHit::ToggleOverlay {
+        Rgba::new(255, 255, 255, 28)
+    } else {
+        Rgba::new(255, 255, 255, 12)
+    };
+    canvas.fill_rounded_rect(foot_x, foot_y, foot_w, foot_h, 7.0, foot_bg, None);
+
+    let dot_col = if overlay_visible {
+        Rgba::new(52, 211, 153, 255)
+    } else {
+        Rgba::new(148, 163, 184, 190)
+    };
+    let foot_cy = foot_y + foot_h * 0.5;
+    canvas.fill_circle(foot_x + 12.0, foot_cy, 3.2, dot_col);
+
+    let foot_lbl = if overlay_visible {
+        "OVERLAY FLOTTANT: ON"
+    } else {
+        "OVERLAY FLOTTANT: OFF"
+    };
+    draw_text_scaled(
+        &mut canvas,
+        foot_lbl,
+        foot_x + 22.0,
+        foot_cy - 3.2,
+        1.0,
+        6.1,
+        if overlay_visible {
+            Rgba::new(226, 232, 240, 245)
+        } else {
+            Rgba::new(160, 174, 192, 230)
+        },
+    );
+
+    canvas
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux_menu {
     use super::*;
@@ -1305,5 +1895,55 @@ pub mod linux_menu {
         // Apply live preview opacity to the panel (same floor as Windows slider)
         canvas.apply_opacity(op.max(0.14));
         canvas
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bt::EarbudBattery;
+
+    #[test]
+    fn renders_tray_icon_and_flyout_hit_targets() {
+        let dev = WirelessDevice {
+            id: "test:1".into(),
+            name: "PRO X 2 LIGHTSPEED".into(),
+            kind: DeviceKind::Headset,
+            battery_percent: 68,
+            is_charging: true,
+            is_connected: true,
+            details: Some(EarbudBattery {
+                left: Some(80),
+                right: Some(75),
+                case: Some(60),
+                left_charging: false,
+                right_charging: true,
+                case_charging: false,
+            }),
+            source: "Test",
+        };
+
+        let icon_dev = render_tray_icon(Some(&dev), 32);
+        assert_eq!(icon_dev.len(), 32 * 32);
+        assert!(icon_dev.iter().any(|&p| (p >> 24) > 200));
+
+        let icon_empty = render_tray_icon(None, 32);
+        assert_eq!(icon_empty.len(), 32 * 32);
+        assert!(icon_empty.iter().any(|&p| (p >> 24) > 200));
+
+        let devs = vec![dev];
+        let flyout = render_tray_flyout(&devs, true, TrayFlyoutHit::None, 1.0);
+        assert_eq!(flyout.width, FLYOUT_CANVAS_W);
+        assert!(flyout.height > 100);
+
+        // Refresh button hit (top right - 1)
+        assert_eq!(flyout_hit_test(235, 20, &devs, 1.0), TrayFlyoutHit::Refresh);
+        // Settings gear button hit (top right)
+        assert_eq!(flyout_hit_test(262, 20, &devs, 1.0), TrayFlyoutHit::Settings);
+        // Footer overlay toggle hit
+        assert_eq!(
+            flyout_hit_test(140, flyout.height - 16, &devs, 1.0),
+            TrayFlyoutHit::ToggleOverlay
+        );
     }
 }

@@ -133,29 +133,37 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Generates a 16x16 BluePill HICON in memory (no external .ico file needed)
-unsafe fn create_bluepill_icon() -> HICON {
-    let mut pixels = [0u32; 16 * 16];
-    for y in 0..16 {
-        for x in 0..16 {
-            if (3..=12).contains(&y) && (1..=14).contains(&x) {
-                let is_corner = (y == 3 || y == 12) && (x == 1 || x == 2 || x == 13 || x == 14)
-                    || (y == 4 || y == 11) && (x == 1 || x == 14);
-                if !is_corner {
-                    let color = if x < 8 {
-                        0xFF38BDF8u32 // Sky Blue
-                    } else {
-                        0xFF34D399u32 // Emerald Green
-                    };
-                    pixels[y * 16 + x] = color;
-                }
-            }
-        }
-    }
+/// Picks the connected device with the lowest battery level to represent on the System Tray icon.
+fn pick_tray_headline_device(devices: &[WirelessDevice]) -> Option<&WirelessDevice> {
+    devices
+        .iter()
+        .filter(|d| d.is_connected)
+        .min_by_key(|d| d.battery_percent)
+}
 
-    let hbm_color = CreateBitmap(16, 16, 1, 32, Some(pixels.as_ptr() as *const _));
-    let mask_bits = [0u8; 32];
-    let hbm_mask = CreateBitmap(16, 16, 1, 1, Some(mask_bits.as_ptr() as *const _));
+/// Generates a crisp 32x32 HiDPI HICON in memory reflecting the lowest-battery connected device
+/// (or the fallback BluePill capsule when nothing is connected).
+unsafe fn create_dynamic_tray_icon(devices: &[WirelessDevice]) -> HICON {
+    const ICON_SIZE: i32 = 32;
+    let headline = pick_tray_headline_device(devices);
+    let pixels = crate::ui::renderer::render_tray_icon(headline, ICON_SIZE);
+
+    let hbm_color = CreateBitmap(
+        ICON_SIZE,
+        ICON_SIZE,
+        1,
+        32,
+        Some(pixels.as_ptr() as *const _),
+    );
+    // 1-bit AND mask: 32 rows * 4 bytes/row = 128 zero bytes (alpha channel drives transparency)
+    let mask_bits = [0u8; 128];
+    let hbm_mask = CreateBitmap(
+        ICON_SIZE,
+        ICON_SIZE,
+        1,
+        1,
+        Some(mask_bits.as_ptr() as *const _),
+    );
 
     let icon_info = ICONINFO {
         fIcon: true.into(),
@@ -173,7 +181,7 @@ unsafe fn create_bluepill_icon() -> HICON {
 
 pub fn init_tray_icon(hwnd: HWND, devices: &[WirelessDevice]) {
     unsafe {
-        let hicon = create_bluepill_icon();
+        let hicon = create_dynamic_tray_icon(devices);
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -191,17 +199,22 @@ pub fn init_tray_icon(hwnd: HWND, devices: &[WirelessDevice]) {
     }
 }
 
-pub fn update_tray_tooltip(hwnd: HWND, devices: &[WirelessDevice]) {
+pub fn update_tray_icon_and_tooltip(hwnd: HWND, devices: &[WirelessDevice]) {
     unsafe {
+        let hicon = create_dynamic_tray_icon(devices);
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
-            uFlags: NIF_TIP,
+            uFlags: NIF_ICON | NIF_TIP,
+            hIcon: hicon,
             ..Default::default()
         };
         fill_tooltip(&mut nid.szTip, devices);
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        if !hicon.is_invalid() {
+            let _ = DestroyIcon(hicon);
+        }
     }
 }
 

@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -39,11 +40,11 @@ use crate::bt::{scan_all_devices, WirelessDevice};
 use crate::config::{is_autostart_enabled, set_autostart, AppConfig, DisplayMode, OverlayPosition};
 use crate::tray::{
     enumerate_monitors, get_current_cursor_point, init_tray_icon, remove_tray_icon,
-    show_tray_context_menu_at, update_tray_tooltip, MonitorDesc, IDM_AUTOSTART, IDM_CHECK_UPDATES,
-    IDM_CLOSE_MENU, IDM_DEVICE_BASE, IDM_EXIT, IDM_LOCK_CLICKTHROUGH, IDM_MODE_ALWAYS,
-    IDM_MODE_FULLSCREEN, IDM_MODE_LOWBAT, IDM_MONITOR_BASE, IDM_OPACITY_SLIDER, IDM_POS_BOTTOMLEFT,
-    IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT, IDM_POS_TOPRIGHT, IDM_REFRESH, IDM_SHOW_DISCONNECTED,
-    IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE, WM_TRAYICON,
+    show_tray_context_menu_at, update_tray_icon_and_tooltip, MonitorDesc, IDM_AUTOSTART,
+    IDM_CHECK_UPDATES, IDM_CLOSE_MENU, IDM_DEVICE_BASE, IDM_EXIT, IDM_LOCK_CLICKTHROUGH,
+    IDM_MODE_ALWAYS, IDM_MODE_FULLSCREEN, IDM_MODE_LOWBAT, IDM_MONITOR_BASE, IDM_OPACITY_SLIDER,
+    IDM_POS_BOTTOMLEFT, IDM_POS_BOTTOMRIGHT, IDM_POS_TOPLEFT, IDM_POS_TOPRIGHT, IDM_REFRESH,
+    IDM_SHOW_DISCONNECTED, IDM_SHOW_PERCENT, IDM_TOGGLE_VISIBLE, WM_TRAYICON,
 };
 
 const TIMER_BATTERY_POLL: usize = 1;
@@ -73,6 +74,7 @@ struct AppState {
     hwnd: HWND,
     hwnd_tooltip: HWND,
     hwnd_slider: HWND,
+    hwnd_flyout: HWND,
     config: AppConfig,
     all_devices: Vec<WirelessDevice>,
     monitors: Vec<MonitorDesc>,
@@ -86,6 +88,11 @@ struct AppState {
     slider_x: i32,
     slider_y: i32,
     slider_scale: f32,
+    flyout_open: bool,
+    flyout_anchor: POINT,
+    flyout_scale: f32,
+    flyout_hovered: renderer::TrayFlyoutHit,
+    flyout_closed_at: Option<Instant>,
     drag: DragSession,
     anim_phase: f32,
     charge_anim_active: bool,
@@ -193,6 +200,34 @@ pub fn run_overlay_app() {
         )
         .unwrap_or_default();
 
+        // Interactive dark-glass System Tray flyout anchored above the taskbar on left-click
+        let flyout_class: Vec<u16> = "BluePillFlyoutClass\0".encode_utf16().collect();
+        let flyout_wc = WNDCLASSW {
+            lpfnWndProc: Some(flyout_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: hcursor,
+            lpszClassName: PCWSTR(flyout_class.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassW(&flyout_wc);
+
+        let flyout_title: Vec<u16> = "BluePillFlyout\0".encode_utf16().collect();
+        let hwnd_flyout = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(flyout_class.as_ptr()),
+            PCWSTR(flyout_title.as_ptr()),
+            WS_POPUP,
+            0,
+            0,
+            renderer::FLYOUT_CANVAS_W,
+            160,
+            HWND::default(),
+            None,
+            hinstance,
+            None,
+        )
+        .unwrap_or_default();
+
         // Register global shortcut Ctrl+Alt+B to toggle visibility from anywhere (even in games)
         let _ = RegisterHotKey(
             hwnd,
@@ -209,6 +244,7 @@ pub fn run_overlay_app() {
                 hwnd,
                 hwnd_tooltip,
                 hwnd_slider,
+                hwnd_flyout,
                 config,
                 all_devices: Vec::new(),
                 monitors,
@@ -222,6 +258,11 @@ pub fn run_overlay_app() {
                 slider_x: 0,
                 slider_y: 0,
                 slider_scale: 1.0,
+                flyout_open: false,
+                flyout_anchor: POINT::default(),
+                flyout_scale: 1.0,
+                flyout_hovered: renderer::TrayFlyoutHit::None,
+                flyout_closed_at: None,
                 drag: DragSession::default(),
                 anim_phase: 0.0,
                 charge_anim_active: false,
@@ -502,6 +543,252 @@ unsafe extern "system" fn slider_wnd_proc(
             // Auto-dismiss when clicking anywhere outside the slider popup
             if (wparam.0 & 0xFFFF) == 0 {
                 close_opacity_slider();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn get_flyout_devices(state: &AppState) -> Vec<WirelessDevice> {
+    state
+        .all_devices
+        .iter()
+        .filter(|d| {
+            if !state.config.is_device_enabled(&d.id) {
+                return false;
+            }
+            state.config.show_disconnected || d.is_connected
+        })
+        .cloned()
+        .collect()
+}
+
+fn compute_flyout_position(
+    anchor: POINT,
+    work: RECT,
+    phys_w: i32,
+    phys_h: i32,
+    scale: f32,
+) -> (i32, i32) {
+    let pad = (8.0 * scale).round() as i32;
+    let min_x = work.left + pad;
+    let max_x = (work.right - phys_w - pad).max(min_x);
+    let min_y = work.top + pad;
+    let max_y = (work.bottom - phys_h - pad).max(min_y);
+
+    let fx = (anchor.x - phys_w / 2).clamp(min_x, max_x);
+    let fy = if anchor.y >= work.bottom - (12.0 * scale).round() as i32 {
+        // Bottom taskbar (standard Windows 11): dock cleanly just above work area bottom
+        max_y
+    } else if anchor.y <= work.top + (12.0 * scale).round() as i32 {
+        min_y
+    } else {
+        (anchor.y - phys_h - pad).clamp(min_y, max_y)
+    };
+    (fx, fy)
+}
+
+fn open_tray_flyout(anchor: POINT) {
+    close_opacity_slider();
+    let job = STATE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let state = borrow.as_mut()?;
+        if state.hwnd_flyout.is_invalid() {
+            return None;
+        }
+        let (work, scale) = state
+            .monitors
+            .iter()
+            .find(|m| {
+                anchor.x >= m.full_rect.left
+                    && anchor.x < m.full_rect.right
+                    && anchor.y >= m.full_rect.top
+                    && anchor.y < m.full_rect.bottom
+            })
+            .map(|m| (m.work_rect, m.scale))
+            .unwrap_or_else(|| (get_active_monitor_work_area(state), get_active_monitor_scale(state)));
+
+        let devs = get_flyout_devices(state);
+        state.flyout_open = true;
+        state.flyout_anchor = anchor;
+        state.flyout_scale = scale;
+        state.flyout_hovered = renderer::TrayFlyoutHit::None;
+        Some((
+            state.hwnd_flyout,
+            devs,
+            state.config.visible,
+            work,
+            anchor,
+            scale,
+        ))
+    });
+
+    if let Some((hwnd_flyout, devs, overlay_visible, work, anchor, scale)) = job {
+        let canvas = renderer::render_tray_flyout(
+            &devs,
+            overlay_visible,
+            renderer::TrayFlyoutHit::None,
+            scale,
+        );
+        let (fx, fy) = compute_flyout_position(anchor, work, canvas.width, canvas.height, scale);
+        unsafe {
+            push_canvas_to_layered_window(hwnd_flyout, &canvas, fx, fy, 255);
+            let _ = ShowWindow(hwnd_flyout, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd_flyout);
+            let _ = SetFocus(hwnd_flyout);
+        }
+    }
+}
+
+fn redraw_tray_flyout() {
+    let job = STATE.with(|cell| {
+        let Ok(borrow) = cell.try_borrow() else {
+            return None;
+        };
+        let state = borrow.as_ref()?;
+        if !state.flyout_open || state.hwnd_flyout.is_invalid() {
+            return None;
+        }
+        let anchor = state.flyout_anchor;
+        let work = state
+            .monitors
+            .iter()
+            .find(|m| {
+                anchor.x >= m.full_rect.left
+                    && anchor.x < m.full_rect.right
+                    && anchor.y >= m.full_rect.top
+                    && anchor.y < m.full_rect.bottom
+            })
+            .map(|m| m.work_rect)
+            .unwrap_or_else(|| get_active_monitor_work_area(state));
+        Some((
+            state.hwnd_flyout,
+            get_flyout_devices(state),
+            state.config.visible,
+            state.flyout_hovered,
+            work,
+            anchor,
+            state.flyout_scale,
+        ))
+    });
+
+    if let Some((hwnd_flyout, devs, overlay_visible, hovered, work, anchor, scale)) = job {
+        let canvas = renderer::render_tray_flyout(&devs, overlay_visible, hovered, scale);
+        let (fx, fy) = compute_flyout_position(anchor, work, canvas.width, canvas.height, scale);
+        unsafe {
+            push_canvas_to_layered_window(hwnd_flyout, &canvas, fx, fy, 255);
+        }
+    }
+}
+
+fn close_tray_flyout() {
+    let hwnd_opt = STATE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let state = borrow.as_mut()?;
+        if !state.flyout_open {
+            return None;
+        }
+        state.flyout_open = false;
+        state.flyout_hovered = renderer::TrayFlyoutHit::None;
+        state.flyout_closed_at = Some(Instant::now());
+        Some(state.hwnd_flyout)
+    });
+
+    if let Some(hwnd_flyout) = hwnd_opt {
+        unsafe {
+            let _ = ShowWindow(hwnd_flyout, SW_HIDE);
+        }
+    }
+}
+
+unsafe extern "system" fn flyout_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            let local_x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let local_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let changed = STATE.with(|cell| {
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return false;
+                };
+                let Some(state) = borrow.as_mut() else {
+                    return false;
+                };
+                let devs = get_flyout_devices(state);
+                let hit = renderer::flyout_hit_test(local_x, local_y, &devs, state.flyout_scale);
+                if hit != state.flyout_hovered {
+                    state.flyout_hovered = hit;
+                    true
+                } else {
+                    false
+                }
+            });
+            if changed {
+                redraw_tray_flyout();
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let local_x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let local_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let action = STATE.with(|cell| {
+                let Ok(borrow) = cell.try_borrow() else {
+                    return None;
+                };
+                let state = borrow.as_ref()?;
+                let devs = get_flyout_devices(state);
+                let hit = renderer::flyout_hit_test(local_x, local_y, &devs, state.flyout_scale);
+                Some((state.hwnd, hit))
+            });
+
+            if let Some((main_hwnd, hit)) = action {
+                match hit {
+                    renderer::TrayFlyoutHit::Refresh => {
+                        start_background_scan(main_hwnd);
+                    }
+                    renderer::TrayFlyoutHit::Settings => {
+                        close_tray_flyout();
+                        open_popup_menu(main_hwnd);
+                    }
+                    renderer::TrayFlyoutHit::ToggleOverlay => {
+                        handle_tray_command(IDM_TOGGLE_VISIBLE);
+                        redraw_tray_flyout();
+                    }
+                    renderer::TrayFlyoutHit::None => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let main_hwnd = STATE.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| b.as_ref().map(|s| s.hwnd))
+            });
+            close_tray_flyout();
+            if let Some(mh) = main_hwnd {
+                open_popup_menu(mh);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 as u16 == VK_ESCAPE.0 {
+                close_tray_flyout();
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) == 0 {
+                close_tray_flyout();
             }
             LRESULT(0)
         }
@@ -831,6 +1118,16 @@ fn start_background_scan(hwnd: HWND) {
     });
 }
 
+fn sync_tray_icon_from_state(state: &AppState) {
+    let enabled: Vec<WirelessDevice> = state
+        .all_devices
+        .iter()
+        .filter(|d| state.config.is_device_enabled(&d.id))
+        .cloned()
+        .collect();
+    update_tray_icon_and_tooltip(state.hwnd, &enabled);
+}
+
 fn apply_background_scan(hwnd: HWND) {
     let incoming = SCAN_RESULT.lock().ok().and_then(|mut s| s.take());
     if let Some((devs, mons)) = incoming {
@@ -839,11 +1136,12 @@ fn apply_background_scan(hwnd: HWND) {
                 if let Some(state) = borrow.as_mut() {
                     state.all_devices = devs;
                     state.monitors = mons;
-                    update_tray_tooltip(state.hwnd, &state.all_devices);
+                    sync_tray_icon_from_state(state);
                 }
             }
         });
         refresh_and_redraw(false);
+        redraw_tray_flyout();
     }
 
     if SCAN_PENDING.swap(false, Ordering::SeqCst) {
@@ -1123,6 +1421,7 @@ fn open_popup_menu(hwnd: HWND) {
     }
 
     close_opacity_slider();
+    close_tray_flyout();
     update_tooltip_window();
     let anchor_pt = get_current_cursor_point();
 
@@ -1270,6 +1569,7 @@ fn handle_tray_command(cmd: usize) {
                 if let Some(dev) = state.all_devices.get(idx) {
                     let dev_id = dev.id.clone();
                     state.config.toggle_device(&dev_id);
+                    sync_tray_icon_from_state(state);
                 }
             }
             id if id >= IDM_MONITOR_BASE && id < IDM_MONITOR_BASE + 32 => {
@@ -1482,8 +1782,28 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_TRAYICON => {
             let mouse_msg = (lparam.0 & 0xFFFF) as u32;
-            if mouse_msg == WM_RBUTTONUP || mouse_msg == WM_LBUTTONUP {
+            if mouse_msg == WM_RBUTTONUP {
+                close_tray_flyout();
                 open_popup_menu(hwnd);
+            } else if mouse_msg == WM_LBUTTONUP {
+                let (was_open, recently_closed) = STATE.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|b| {
+                            let s = b.as_ref()?;
+                            let recent = s
+                                .flyout_closed_at
+                                .map(|t| t.elapsed() < Duration::from_millis(220))
+                                .unwrap_or(false);
+                            Some((s.flyout_open, recent))
+                        })
+                        .unwrap_or((false, false))
+                });
+                if was_open {
+                    close_tray_flyout();
+                } else if !recently_closed {
+                    open_tray_flyout(get_current_cursor_point());
+                }
             }
             LRESULT(0)
         }
