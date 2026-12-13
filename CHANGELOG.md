@@ -2,6 +2,12 @@
 
 All notable changes to **BluePill** will be documented in this file.
 
+## [0.6.0] - 2026-12-13
+
+### Added
+- **Panneau Tray Flyout (Windows)** : un clic gauche sur l'icône de la barre des tâches ouvre désormais un panneau dark-glass ancré au-dessus du systray listant les périphériques (anneau de batterie, barre de progression, pourcentage, éclair de charge et détail `G / D / B` pour les écouteurs), avec boutons rapides **Actualiser**, **Paramètres** et bascule **Overlay flottant ON/OFF** (le clic droit ouvre toujours le menu contextuel).
+- **Icône dynamique de la barre des tâches (HiDPI 32×32)** : remplace l'icône statique 16×16 par un rendu vectoriel reflétant en temps réel l'appareil connecté ayant la batterie la plus faible (anneau coloré, glyphe du périphérique et éclair de charge, ou pilule BluePill par défaut si aucun appareil n'est connecté).
+
 ## [0.5.3] - 2026-12-07
 
 ### Added
